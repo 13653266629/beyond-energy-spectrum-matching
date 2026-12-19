@@ -2,6 +2,7 @@
 
 Accompanies the submission *"Beyond Energy-Spectrum Matching: A Multi-Criterion Framework for Evaluating Neural Turbulence Surrogates"*.
 Readings current as of the 2026-12 revision (Computers & Fluids submission).
+Public repository: https://github.com/13653266629/beyond-energy-spectrum-matching
 
 ## Contents
 
