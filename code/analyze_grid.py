@@ -1,25 +1,22 @@
-"""Trade-off frontier: **one free rollout** computes all four readings at once, and draws an SVG.
+"""取舍前沿：**一次自由推演**同时算出四项读数，并画成 SVG。
 
-Why this is a separate script
------------------------------
-`analyze_pf.py` / `diag_free_activity.py` / `diag_free_temporal.py` each run a
-full free rollout on their own — three times the cost in total. This script runs
-it once and reports simultaneously:
+为什么单独写
+------------
+`analyze_pf.py` / `diag_free_activity.py` / `diag_free_temporal.py` 各自跑一遍自由推演，
+三个加起来是 3 倍成本。本脚本一次跑完，同时给出：
 
-  1) space:  M4_free (spectrum deviation), M5_free (flux deviation) — same criteria as eval_free
-  2) time:   rho(Delta), Delta <= max_lag (one model step = one frame stride = 20 solver steps,
-             directly comparable to the truth's adjacent frames)
-  3) step:   adjacent-frame relative change (divided by the truth's)
-  4) intermittency: flatness F = <(w-<w>)^4> / <(w-<w>)^2>^2
+  1) 空间：M4_free（能谱偏差）、M5_free（通量偏差）——口径与 eval_free 完全一致
+  2) 时间：rho(Delta)，Delta <= max_lag（模型一步 = 一帧距 = 20 求解器步，与真值相邻帧可直接比）
+  3) 步长：相邻帧相对变化（再除真值）
+  4) 间歇性：平坦度 F = <(w-<w>)^4> / <(w-<w>)^2>^2
 
-**Why they must be read together**: these four are in a trade-off (buying flatness
-costs flux), and any evaluation that reports only one of them reads "got worse on
-a different axis" as "got better".
+**为什么要一起看**：实测这四项之间是取舍（买平坦度就赔通量），
+任何只报其中一项的评测都会把"换了一个维度去变差"读成"变好"。
 
-Usage
------
+用法
+----
   python analyze_grid.py --arms _axb_spec_0 _pfs_wf0.3 _gridB_s0 --kf 4 --knu 21
-  python analyze_grid.py --arms ... --svg frontier.svg --json logs/grid.json
+  python analyze_grid.py --arms ... --svg ../outputs/dir04-frontier.svg --json logs/grid.json
 """
 
 from __future__ import annotations
@@ -35,23 +32,21 @@ import torch
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
-from models import FNO2d                                        # noqa: E402
+from models import FNO2d, CNN2d                                 # noqa: E402
 from train import radial_flux_t, radial_spectrum_t              # noqa: E402
 
 DEV = "cuda" if torch.cuda.is_available() else "cpu"
 
-# Sampling floors (instrument noise level). R1 = 0.0329 / 0.0250; R2 = 0.0300 / 0.0236
-# Truth reference. Flatness is a **fourth moment, extremely sensitive to rare events**:
-# measured R1 tr=7.35 / te=8.26 / tr+te=7.80, **per-window std about 3.0, range [3.3, 19]**.
-# The old value 6.31 was an underestimate from using only 10 windows.
+# 真值地板（采样下限）。R1 = 0.0329 / 0.0250；R2 = 0.0300 / 0.0236
+# 真值参考。平坦度是**四次矩，对稀有事件极敏感**：实测 R1 的 tr=7.35 / te=8.26 /
+# tr+te=7.80，**逐窗 std 约 3.0、范围 [3.3, 19]**。旧值 6.31 是"只取 10 窗"的低估。
 FLOOR_M4, FLOOR_M5 = 0.0329, 0.0250
-FLOOR_FLAT = 7.80            # tr+te all frames; the reference state's own flatness is very scattered -- comparisons need error bars
-FLOOR_FLAT_STD = 3.00        # per-window std, for significance (SE = std/sqrt(40) ~ 0.47)
+FLOOR_FLAT = 7.80            # tr+te 全帧；参考态的平坦度本身散布很大，比它时要带误差棒
+FLOOR_FLAT_STD = 3.00        # 逐窗 std，用于判显著性（SE = std/sqrt(40) ≈ 0.47）
 
 
 def _flat(f: torch.Tensor) -> float:
-    """Flatness (kurtosis). **Multiply first, clamp afterwards** -- clamping first and
-    squaring later underflows to 0 in float32."""
+    """平坦度（峰度）。**先乘再 clamp**——先 clamp 再平方会在 float32 下溢成 0。"""
     x = f.flatten()
     x = x - x.mean()
     m2 = (x ** 2).mean()
@@ -60,8 +55,7 @@ def _flat(f: torch.Tensor) -> float:
 
 
 def _rho(windows: list, max_lag: int) -> list:
-    """rho(Delta) computed **per window**. Never concatenate windows: cross-window
-    fake pairs suppress it asymmetrically."""
+    """**按窗口分组**算 rho(Delta)。绝不能把窗口首尾相接：跨窗假配对会不对称地压低它。"""
     out = []
     for d in range(max_lag + 1):
         num, den = 0.0, 0.0
@@ -99,8 +93,7 @@ def measure(arm: str, free_steps: int, n_win: int, kf: int, knu: int,
     kmax = int(cfg["N"]) // 2
     lo, hi = max(2 * kf, 2), max(2 * kf + 1, min(int(0.8 * knu), kmax))
 
-    # Reference statistics (same convention as eval_free: average frames within a
-    # window first, then average over windows)
+    # 参照统计（与 eval_free 同口径：先对窗内帧平均、再对窗平均）
     ea = np.zeros(kmax + 1)
     pa = np.zeros(kmax + 1)
     n_ref = 0
@@ -113,7 +106,10 @@ def measure(arm: str, free_steps: int, n_win: int, kf: int, knu: int,
                 n_ref += 1
     ek_ref, pz_ref = ea / n_ref, pa / n_ref
 
-    model = FNO2d(modes=cfg["modes"], width=cfg["width"], n_layers=4).to(DEV)
+    if cfg.get("arch", "fno") == "cnn":
+        model = CNN2d(width=cfg["width"], depth=6).to(DEV)
+    else:
+        model = FNO2d(modes=cfg["modes"], width=cfg["width"], n_layers=4).to(DEV)
     model.load_state_dict(ck["model"])
     model.eval()
 
@@ -165,9 +161,8 @@ def measure(arm: str, free_steps: int, n_win: int, kf: int, knu: int,
     denom = float(np.sqrt(np.mean(pz_ref[band] ** 2)))
     m5 = float(np.mean(np.abs(pz[band] - pz_ref[band])) / max(denom, 1e-30))
 
-    # ---- out-of-band deviations (added 2026-10-07): low-k k<lo and high-k k>hi ----
-    # Purpose: verify whether the "in-band vs out-of-band" blind spot is systematic
-    # (the original text had only one example).
+    # ---- 2.1 带外偏差（2026-10-07 加）：低波数 k<lo 与高波数 k>hi ----
+    # 用途：验证「带内 vs 带外」盲区是否系统性存在（原文只有 1 例）。
     def _logdev(sl):
         v = (ek_ref[sl] > 1e-8 * ek_ref.max()) & (ek[sl] > 0)
         if not v.any():
@@ -188,8 +183,7 @@ def measure(arm: str, free_steps: int, n_win: int, kf: int, knu: int,
 
 
 def truth_ref(arm_for_key: str, max_lag: int) -> dict:
-    """The truth's own step / rho(8) / flatness (adjacent frames). M4/M5 are
-    meaningless for the truth and are left as nan."""
+    """真值自身的步长 / rho(8) / 平坦度（取相邻帧）。M4/M5 对真值无意义，留 nan。"""
     key, cfg, ck = _load(arm_for_key)
     scale = float(ck["scale"])
     te = np.load(os.path.join(HERE, "data", key))["te"]
@@ -204,22 +198,20 @@ def truth_ref(arm_for_key: str, max_lag: int) -> dict:
         for t in range(len(seq) // 2, len(seq)):
             flats.append(_flat(seq[t]))
     n = te.shape[0]
-    return {"arm": "[truth_adjacent_frames]", "alive": n, "n": n, "M4": float("nan"),
+    return {"arm": "[真值·相邻帧]", "alive": n, "n": n, "M4": float("nan"),
             "M5": float("nan"), "rho8": _rho(wins, max_lag)[min(8, max_lag)],
             "step": float(np.mean(steps)), "flat": float(np.mean(flats))}
 
 
 def _svg(rows: list, path: str) -> None:
-    """Scatter: x = M5 / floor, y = rho(8); point color by flatness deviation from truth.
+    """散点：x = M5 / 地板，y = rho(8)；点色按平坦度偏离真值的程度。
 
-    NOTE: the truth's rho(8) is **taken from rows** (the truth row), not hardcoded --
-    otherwise, after changing the data, the reference line in the figure would
-    silently go stale. An earlier version hardcoded 0.878 and fell into exactly
-    that trap.
+    ⚠️ 真值 ρ(8) **从 rows 里取**（真值行），不要写死常量——否则改了数据以后图上那条
+    参考线会悄悄对不上。旧版写死过 0.878，就是这种坑。
     """
     pts = [r for r in rows if isinstance(r.get("M4"), float) and r["M4"] == r["M4"]]
     TR_RHO = next((float(r["rho8"]) for r in rows
-                   if str(r.get("arm", "")).startswith("[truth") and r.get("rho8") is not None),
+                   if str(r.get("arm", "")).startswith("[真值") and r.get("rho8") is not None),
                   0.881)
     W, H = 780, 560
     L, R, T, B = 88, 276, 54, 68
@@ -239,10 +231,10 @@ def _svg(rows: list, path: str) -> None:
          f'role="img" aria-label="space-time-intermittency frontier">',
          f'<rect width="{W}" height="{H}" fill="#ffffff"/>',
          f'<text x="{L}" y="26" font-family="sans-serif" font-size="14" font-weight="500" '
-         f'fill="#2C2C2A">Trade-off frontier: space (flux) vs time (autocorrelation); color = intermittency deviation</text>',
+         f'fill="#2C2C2A">取舍前沿：空间（通量） vs 时间（自相关）；颜色 = 间歇性偏离</text>',
          f'<text x="{L}" y="43" font-family="sans-serif" font-size="11" fill="#5F5E5A">'
-         f'bottom-left = both good. Truth: x=1.0, y={TR_RHO:.3f}, flatness {FLOOR_FLAT:.2f}'
-         f'(+/-{FLOOR_FLAT_STD:.1f} per-window spread)</text>']
+         f'左下角 = 两项都好。真值：x=1.0、y={TR_RHO:.3f}、平坦度 {FLOOR_FLAT:.2f}'
+         f'（±{FLOOR_FLAT_STD:.1f} 逐窗散布）</text>']
     for gx in np.linspace(0, x1, 6):
         s.append(f'<line x1="{sx(gx):.1f}" y1="{T}" x2="{sx(gx):.1f}" y2="{T + ph}" stroke="#EFEDE8"/>')
         s.append(f'<text x="{sx(gx):.1f}" y="{T + ph + 16}" text-anchor="middle" '
@@ -302,8 +294,7 @@ def main() -> int:
     ap.add_argument("--svg", type=str, default="")
     ap.add_argument("--json", type=str, default="")
     ap.add_argument("--from-json", dest="from_json", type=str, default="",
-                    help="redraw the SVG directly from a saved JSON, **without rerunning "
-                         "the free rollout** (saves 20+ minutes)")
+                    help="直接从已保存的 JSON 重画 SVG，**不重跑自由推演**（省 20+ 分钟）")
     a = ap.parse_args()
 
     if a.from_json:
@@ -347,7 +338,7 @@ def main() -> int:
     print("-" * 100)
     print("truth is 1.00 / rho(8)=%.3f / F=%.2f on those axes. No single axis means 'better'."
           % (tr["rho8"], tr["flat"]))
-    print("Plotting: use plot_grid_matrix.py (matrix + within-cell spread); the scatter misleads (within-cell spread >= between-cell differences).")
+    print("画图：改用 plot_grid_matrix.py（矩阵 + 格内散布），散点会误导（格内散布 >= 格间差异）。")
     if a.svg:
         _svg(rows, a.svg)
         print(f"svg -> {a.svg}")

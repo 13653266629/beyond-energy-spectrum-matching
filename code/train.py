@@ -1,36 +1,29 @@
-"""Minimal runnable loop: training -> autoregressive rollout -> five-metric evaluation.
+"""M0.5 / M2 · 训练 → 自回归推演 → 五指标评测 的最小可跑闭环。
 
-This is the only GPU-requiring piece of the pipeline; it is "done" only once torch
-works end to end. It answers exactly one question: **does the pipeline run**.
-The scientific conclusions live elsewhere.
+这一步是 M0 里唯一需要 GPU 的部分，torch 装好之后才谈得上"完成"。
+它要回答的问题只有一个：**流水线通不通**。真正的科学结论属于 M2/M4。
 
-One deliberate deviation from the design document (must be stated)
-------------------------------------------------------------------
-The design document places "model training" out of scope for the initial milestone,
-but the acceptance criterion for the intermediate milestone says "train a minimal FNO
-(20 epochs)". The acceptance criterion is followed here, at minimal scale (N=64), to
-get the pipeline working -- not to produce conclusions.
+与方案的一个偏差（必须写明）
+--------------------------
+方案第 2 节把"模型训练"列入 M0 范围外。但 M0.5 的验收标准写的是
+"训练一个最小 FNO（20 epoch）"，两者矛盾。这里按 M0.5 的验收标准执行，
+规模压到最小（N=64），目的在于打通链路，而不是产出结论。
 
-**The constraint axis (--conserve)**: same network, different inference-time
-constraints, five modes:
-  none / global_e / global_z / global_ez / band_e.
-  The first four are "global-total" constraints (post-hoc projection); **band_e is a
-  "spectral constraint"** (projecting E(k) back to the initial value shell by shell).
-  The global-vs-spectral pair is exactly the constraint-design counterpart of the
-  paper's "state vs process" distinction.
-  After the rollout, the Kendall tau between the E(k)-deviation ranking and the
-  Pi(k)-deviation ranking is computed automatically -- the direct H1/H3 criterion.
+**约束轴（--conserve）**：同一网络、不同推理期约束，共五档 ——
+  none / global_e / global_z / global_ez / band_e。
+  前四档是"全局总量"约束（后处理投影），**band_e 是"谱约束"**（逐波数把 E(k) 投回初值）。
+  全局 vs 谱这一对，正是论文"状态 vs 过程"那条区分在约束设计里的对应物。
+  推演后会自动算 **Kendall τ**（E(k) 偏差与 Π(k) 偏差的排序一致性）——这是 H1/H3 的直接判据。
 
-  Note its roughness: the training data carry nu=1e-3, so the truth's E itself decays
-  slowly, while the projection insists E stay exactly fixed -- a **deliberately
-  imperfect constraint**, which is precisely how "total-quantity-only" methods
-  typically operate. Read the conclusions accordingly.
+  注意它的粗糙之处：训练数据带 ν=1e-3，真值的 E 本身会缓慢衰减，
+  而投影强行要求 E 完全不变 —— 这是一个**故意不完美的约束**，
+  恰好代表了"只盯住全局总量"这类方法的典型做法。结论要按此解读。
 
-Usage
+用法
 ----
   python train.py --N 64 --epochs 40
-  python train.py --N 64 --epochs 40 --conserve none,global_e   # only two modes
-  # the default --conserve all runs all five modes and reports the Kendall tau ranking agreement
+  python train.py --N 64 --epochs 40 --conserve none,global_e   # 只跑其中两档
+  # 默认 --conserve all 会跑全部五档并给出 Kendall τ 排序一致性
 """
 
 from __future__ import annotations
@@ -49,7 +42,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import metrics as M                       # noqa: E402
-from models import FNO2d                  # noqa: E402
+from models import FNO2d, CNN2d             # noqa: E402
 from solver2d import SolverConfig, SpectralNS2D, generate_trajectory  # noqa: E402
 
 import torch                              # noqa: E402
@@ -57,12 +50,11 @@ import torch.nn.functional as F           # noqa: E402
 
 
 def augment_isotropic(seq: np.ndarray) -> np.ndarray:
-    """Rotations by 90 deg x k and mirror reflections: 8x augmentation.
+    """旋转 90°×k 与镜像，共 8 倍增广。
 
-    In isotropic turbulence on a periodic square domain, rotations and reflections are
-    **exact symmetries** of the equations: they change neither E nor Z, nor the
-    spectrum or spectral flux -- the same physics under a different orientation.
-    Hence zero-cost legitimate augmentation, far cheaper than hyperparameter tuning.
+    在周期方域上的各向同性湍流里，旋转与镜像都是方程的**严格对称**：
+    它们不改变 E、Z，也不改变能谱与谱通量，只是把同一物理换个朝向。
+    因此这是零成本的合法增广——比调超参划算得多。
     """
     out = []
     for k in range(4):
@@ -74,20 +66,15 @@ def augment_isotropic(seq: np.ndarray) -> np.ndarray:
 
 def gather_batch(seq: np.ndarray, ws: np.ndarray, js: np.ndarray, transform: int,
                  dev: str, scale: float) -> torch.Tensor:
-    """Index a small batch by (window id, frame id), apply the isotropic transform,
-    normalize, and move to the device.
+    """按 (窗口号, 帧号) 索引取一小批，做各向同性变换，规范化后送到设备。
 
-    **Why batches must be gathered this way instead of moving all data to the GPU
-    up front:**
-    The original implementation was `tr[:, :-1].to(dev)` -- fine at N=64, but the
-    256^2 dataset is 256^2 x 51 frames x 40 windows = 2.1 GB; with 8x augmentation
-    that is **17 GB**, which blows up both RAM and VRAM.
-    Now the data stay in memory as float32 numpy throughout, and each batch copies
-    only B x 256^2 (2 MB) to the device.
+    **为什么必须这样取批，而不是先把整份数据搬上 GPU：**
+    原实现是 `tr[:, :-1].to(dev)` —— 那在 N=64 上没事，但 M1 的数据集是
+    256² × 51 帧 × 40 窗 = 2.1 GB；开增广再 ×8 就是 **17 GB**，内存和显存都会炸。
+    现在数据全程以 float32 numpy 留在内存里，每个 batch 只复制 B×256²（2 MB）上设备。
 
-    transform in 0..7: 4 rotations x 2 mirrors. Exact symmetry under isotropy,
-    **E and Z unchanged**, so it is zero-cost legitimate augmentation. The x and y of
-    the same sample must use the **same** transform, or the labels are wrong.
+    transform 取 0..7：4 个旋转 × 2 个镜像。各向同性下是严格对称，**不改变 E 与 Z**，
+    所以是零成本的合法增广。同一样本的 x 与 y 必须用**同一个** transform，否则标签就错了。
     """
     blk = np.ascontiguousarray(seq[ws, js])            # [B, N, N]
     t = torch.from_numpy(blk).unsqueeze(1)             # [B, 1, N, N]
@@ -101,10 +88,10 @@ def gather_batch(seq: np.ndarray, ws: np.ndarray, js: np.ndarray, transform: int
 
 
 def rollout_loss(model: FNO2d, x0: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
-    """pushforward: unroll pf_k steps, accumulating the loss step by step.
+    """pushforward：展开 pf_k 步，逐步累加损失。
 
-    Note: **must NOT** be decorated with @torch.no_grad() (a copy-paste from rollout
-    once caused a "does not require grad" error) -- the graph must be kept for backward.
+    注意：这里**不能**加 @torch.no_grad()（曾经顺手从 rollout 复制过来导致
+    "does not require grad" 报错）——它必须保留计算图才能反传。
     """
     f = x0
     tot = 0.0
@@ -117,18 +104,15 @@ def rollout_loss(model: FNO2d, x0: torch.Tensor, targets: torch.Tensor) -> torch
 @torch.no_grad()
 def compute_ref_rho(tr: np.ndarray, dev: str, scale: float, max_lag: int = 6,
                     chunk: int = 4, cache: str = "") -> torch.Tensor:
-    """Temporal autocorrelation rho(d) of the truth, d = 0..max_lag, returns [max_lag+1]. Cached to disk.
+    """真值的时间自相关 ρ(Δ)，Δ = 0..max_lag，返回 [max_lag+1]。落盘缓存。
 
-    Convention (exactly matched by diag_free_temporal.py): demean over space first, then
-    inner-product divided by the norms at both ends, finally averaged over (window, t).
-    **One frame = frame_stride solver steps; one model step is the same length, so the
-    two rho curves are directly comparable.**
+    口径（与 diag_free_temporal.py 完全一致）：对空间先去均值，再做内积并除以两端范数，
+    最后对 (窗口, t) 取平均。**一帧 = frame_stride 个求解器步；模型的一步也是同一长度，
+    所以两个 ρ 可以直接比。**
 
-    Why it is needed: M1-M5 are all instantaneous spatial quantities and **none of them
-    constrains time**. Measured: the statistical-objective pushforward pushes the step
-    size to 4-7x the truth and the autocorrelation an order of magnitude faster (it even
-    crosses zero around d ~ 4). This term is how the temporal dimension gets into the
-    objective.
+    为什么要它：M1–M5 全是瞬时空间量，**没有一条约束时间**。实测统计口径的 PF
+    会把步长顶到真值的 4–7 倍、时间自相关快一个量级（甚至在 Δ≈4 过零转负）。
+    这一项就是用来把时间维拉进目标的。
     """
     if cache and os.path.exists(cache):
         return torch.from_numpy(np.load(cache)["rho"]).to(dev)
@@ -141,7 +125,7 @@ def compute_ref_rho(tr: np.ndarray, dev: str, scale: float, max_lag: int = 6,
             x = torch.from_numpy(blk).to(dev) / scale            # [b, nT, N, N]
             b, nT_ = x.shape[0], x.shape[1]
             xf = x.reshape(b * nT_, -1)
-            xf = xf - xf.mean(1, keepdim=True)                   # demean over space
+            xf = xf - xf.mean(1, keepdim=True)                   # 空间去均值
             nrm = xf.norm(dim=1).reshape(b, nT_)
             xr = xf.reshape(b, nT_, -1)
             for d in range(max_lag + 1):
@@ -159,12 +143,10 @@ def compute_ref_rho(tr: np.ndarray, dev: str, scale: float, max_lag: int = 6,
 
 
 def rollout_rho(frames: list[torch.Tensor], max_lag: int) -> torch.Tensor:
-    """Compute the model's own rho(d) from the freely unrolled frame sequence, [max_lag+1].
-    **The graph must be kept.**
+    """从自由展开的帧序列算模型自己的 ρ(Δ)，[max_lag+1]。**必须保留计算图。**
 
-    Same convention as compute_ref_rho. frames includes the initial value (length K+1).
-    Note: **must NOT** be decorated with @torch.no_grad() -- this term must propagate
-    gradients, otherwise it is "right value, zero gradient".
+    与 compute_ref_rho 同一口径。frames 含初值（长度为 K+1）。
+    注意：**不能加 @torch.no_grad()** —— 这一项要能回传，否则就是"值对、梯度零"。
     """
     flat = [f.reshape(f.shape[0], -1) for f in frames]
     flat = [f - f.mean(1, keepdim=True) for f in flat]
@@ -185,24 +167,20 @@ def rollout_rho(frames: list[torch.Tensor], max_lag: int) -> torch.Tensor:
 
 
 def rollout_step(frames: list[torch.Tensor]) -> torch.Tensor:
-    """**Mean adjacent-frame relative change** over the unrolled sequence (differentiable, scalar).
+    """展开序列的**平均相邻帧相对变化**（可微，标量）。
 
-    Same convention as `compute_ref_step` / `diag_free_activity.py`: per-frame change =
-    `|f_{t+1}-f_t|.mean() / |f_t|.mean()`, then averaged over t and batch. R1 truth ~ 0.0746.
+    与 `compute_ref_step` / `diag_free_activity.py` 同口径：单帧变化 =
+    `|f_{t+1}−f_t|.mean() / |f_t|.mean()`，再对 t 与 batch 取平均。R1 真值 ≈ 0.0746。
 
-    **It complements rho(d), it does not replace it** -- the two plug different exits:
-      . adding only `w_time`: the cheapest way to satisfy rho->1 is "the field does not
-        move"; measured step size is pushed to **0.16x (frozen)**;
-      . adding only `w_flux`: the optimizer steps too far across time; measured step
-        **4.4x, rho crossing zero**;
-      . **this term is the only scalar that penalizes "not moving" and "jittering"
-        at the same time** (because it is unnormalized).
+    **它是 ρ(Δ) 的补充，不是替代**——两者堵的是两个不同的出口：
+      · 单加 `w_time`：ρ→1 的最省事满足是「场不动」，实测步长被压到 **0.16×（冻结）**；
+      · 单加 `w_flux`：优化器跨大一步，实测步长 **4.4×、ρ 过零转负**；
+      · **本项是唯一一个把「不动」与「乱抖」同时罚的标量**（因为它未归一化）。
 
-    WARNING: **this term has its own degenerate solution**: a small-amplitude random walk
-    -- right step size, but direction memoryless (rho decays fast). Hence it **must be
-    paired with `w_time`** and never used alone.
+    ⚠️ **本项自己的退化解**：可以让场做**小幅随机游走**——步长对、但方向无记忆（ρ 快速衰减）。
+      所以**必须与 `w_time` 配对**，不能单独用。
 
-    WARNING: must NOT be decorated with @torch.no_grad().
+    ⚠️ 不能加 @torch.no_grad()。
     """
     tot = None
     for k in range(len(frames) - 1):
@@ -213,22 +191,17 @@ def rollout_step(frames: list[torch.Tensor]) -> torch.Tensor:
 
 
 def rollout_flat(frames: list[torch.Tensor]) -> torch.Tensor:
-    """**Mean flatness** of the unrolled sequence (differentiable): `F = <(w-<w>)^4> / <(w-<w>)^2>^2`.
+    """展开序列的**平均平坦度**（可微）：`F = ⟨(ω−⟨ω⟩)⁴⟩ / ⟨(ω−⟨ω⟩)²⟩²`。
 
-    Truth R1 measures **7.80** (tr+te all-frame convention; the same-convention
-    "second-half frames" gives 8.25); a Gaussian field is exactly 3.
-    WARNING: the old value 6.31 in earlier documents was an underestimate from "only 10
-    windows" and has been corrected. **M1-M5 cannot see it at all** (all second-order/L2
-    quantities). Measured: the trajectory-objective pushforward preserves intermittency
-    (6.47/6.97); the statistical objective consistently breaks it (1.95-5.39).
+    真值 R1 实测 **7.80**（tr+te 全帧口径；同口径「后半帧」为 8.25）；高斯场恰为 3。
+    ⚠️ 旧文档里的 6.31 是「只取 10 窗」的低估，已更正。**M1–M5 全部看不见它**（都是二阶/L2 量）。
+    实测：轨迹口径的 PF 保住间歇性（6.47/6.97），统计口径一致做坏它（1.95–5.39）。
 
-    WARNING: **this term's degenerate solution coexists with the "frozen basin"**: the
-    frozen field's F equals the truth frames', so **this term alone cannot stop freezing**.
-    Stopping freezing requires **lengthening the rho lag** (the truth's rho(8)=0.878 is
-    too close to 1; at lag<=6 "frozen" is only penalized by (1-0.918)^2 ~ 0.007).
-    **The two terms must be used as a pair.**
+    ⚠️ **本项的退化解与"冻结盆地"是共存的**：冻结场的 F 就等于真值帧的 F，所以
+    **单加这一项拦不住冻结**。要拦冻结必须靠**拉长 ρ 的滞后**（真值 ρ(8)=0.878 太接近 1，
+    lag≤6 时"冻结"只被罚 (1−0.918)²≈0.007）。**两项必须配对使用。**
 
-    WARNING: must NOT be decorated with @torch.no_grad().
+    ⚠️ 不能加 @torch.no_grad()。
     """
     vals = []
     for f in frames:
@@ -236,7 +209,7 @@ def rollout_flat(frames: list[torch.Tensor]) -> torch.Tensor:
         x = x - x.mean(dim=1, keepdim=True)
         m2 = (x ** 2).mean(dim=1)
         m4 = (x ** 4).mean(dim=1)
-        # multiply first, clamp afterwards: `m2.clamp_min(1e-30)**2` underflows to 0 in float32 (1e-60 < 1.18e-38)
+        # 先乘再 clamp：`m2.clamp_min(1e-30)**2` 会在 float32 下溢成 0（1e-60 < 1.18e-38）
         vals.append(m4 / (m2 * m2).clamp_min(1e-30))
     return torch.stack(vals).mean()
 
@@ -244,7 +217,7 @@ def rollout_flat(frames: list[torch.Tensor]) -> torch.Tensor:
 @torch.no_grad()
 def compute_ref_flat(tr: np.ndarray, dev: str, scale: float,
                      chunk: int = 8, cache: str = "") -> torch.Tensor:
-    """Mean flatness of the truth (scalar). Computed on tr only (not te, to avoid leakage); cached to disk."""
+    """真值的平均平坦度（标量）。只在 tr 上算（不用 te，避免泄漏），落盘缓存。"""
     if cache and os.path.exists(cache):
         return torch.tensor(float(np.load(cache)["flat"]), device=dev)
     vals = []
@@ -267,20 +240,16 @@ def compute_ref_flat(tr: np.ndarray, dev: str, scale: float,
 @torch.no_grad()
 def compute_ref_step(tr: np.ndarray, dev: str, scale: float,
                      cache: str = "") -> torch.Tensor:
-    """**Adjacent-frame relative change** of the truth (absolute magnitude of the
-    first-order temporal statistic), scalar.
+    """真值的**相邻帧相对变化**（一阶时间统计的绝对幅度），标量。
 
-    Convention is **term-by-term identical** to `truth_ref` / `diag_free_activity.py`:
-    for each window, for each adjacent frame pair compute
-    `|f_{t+1}-f_t|.mean() / |f_t|.mean()`, then average over all values. R1 measures ~ **0.0746** (frame stride 20 steps).
-    Uses tr only (not te, to avoid leakage); cached to disk.
+    口径与 `truth_ref` / `diag_free_activity.py` **逐式一致**：对每个窗口的每一对相邻帧算
+    `|f_{t+1}−f_t|.mean() / |f_t|.mean()`，再对全部取值取平均。R1 实测 ≈ **0.0746**（帧距 20 步）。
+    只用 tr（不用 te，避免泄漏），落盘缓存。
 
-    **Why this term separately**: `rho(d)` is a **normalized** correlation, and the
-    cheapest way to satisfy rho=1 is "the field does not move" (exactly the frozen basin
-    measured earlier). The step size is the **unnormalized** first-order temporal
-    statistic: **freezing pushes it to 0, jitter pushes it to 4-7x the truth.**
-    **=> rho governs "memory across many steps", step size governs "amplitude of one
-    step": the two are complementary, and both are needed.**
+    **为什么单独要它**：`ρ(Δ)` 是**归一化**相关，而 `ρ=1` 的最省事满足方式是「场不动」
+    （这正是 ⑨/⑩ 实测到的冻结盆地）。步长是**未归一化**的一阶时间统计：
+    **冻结把它压到 0，抖动把它顶到真值的 4–7 倍。**
+    **⇒ ρ 管「多步记忆」，步长管「一步幅度」，两者互补，缺一不可。**
     """
     if cache and os.path.exists(cache):
         return torch.tensor(float(np.load(cache)["step"]), device=dev)
@@ -308,32 +277,26 @@ def stat_rollout_loss(model: FNO2d, x0: torch.Tensor, ref_spec: torch.Tensor,
                       w_flat: float = 0.0,
                       ref_step: torch.Tensor | None = None,
                       w_step: float = 0.0) -> torch.Tensor:
-    """The **statistical-objective** pushforward: it only requires the **time-averaged
-    statistics** after K free steps to land on the truth.
+    """**统计口径**的 pushforward：只要求自由展开 K 步后的**时间平均统计**落在真值上。
 
-    Fundamental difference from rollout_loss (trajectory MSE):
-      . rollout_loss requires the model to **track the truth step by step**. In a
-        chaotic system, at large K this degenerates to "output the conditional mean" --
-        confirmed by measurement: with K=20 the free rollout worsens by +119.8%.
-      . this function **compares no trajectories**. The model may follow any trajectory
-        unrelated to the truth, as long as its time-averaged E(k) and Pi_Z(k) land on
-        the same statistics.
+    与 rollout_loss（轨迹 MSE）的根本区别：
+      · rollout_loss 要求模型**逐步贴住真值**。在混沌系统里，K 一大就退化成
+        "输出条件均值"——这一点已被实测证实：K=20 的自由推演反而恶化 +119.8%。
+      · 本函数**不比较轨迹**。模型可以走出任何一条与真值无关的轨迹，
+        只要它的 E(k) 与 Π_Z(k) 时间平均落在同一套统计上。
 
-    **Why this is the only path that could ever touch Pi(k)**: the first three axes
-    (constraint location / one-step auxiliary losses / trajectory pushforward) all watch
-    "a specific field or a specific instantaneous statistic", while this function takes
-    **the evaluation metric itself** as the training objective. So it is the
-    **existence test** for the decoupling hypothesis:
-      . if even this cannot buy Pi(k) -> the decoupling is very hard;
-      . if it can -> the decoupling is a "target-design problem" -- equally important.
+    **为什么这是唯一可能碰到 Π(k) 的一条路**：前三条轴（约束位置 / 单步辅助损失 /
+    轨迹 PF）都只盯"某个具体的场或某个瞬时统计"，而本函数把**评测指标本身**
+    当成训练目标。所以它是分离命题的**存在性检验**：
+      · 若连它都买不到 Π(k) → 分离非常硬；
+      · 若能买到 → 说明分离是"目标设计问题"，同样重要。
 
-    WARNING: **it is a "home-field advantage" test**: lo/hi deliberately match the
-    eval_free band (eval_free: lo=max(2*kf,2), hi=max(2*kf+1, min(0.8*k_nu, kmax))).
-    This is intentional: **give it the best possible conditions and see whether it can.**
+    ⚠️ **它是"给主队主场"的检验**：lo/hi 刻意取与 eval_free 相同的波段
+    （eval_free: lo=max(2·kf,2)，hi=max(2·kf+1, min(0.8·k_ν, kmax))）。
+    这是有意的——**把最好的条件给它，看它能不能做到。**
 
-    WARNING: must NOT be decorated with @torch.no_grad() (the graph must be kept). After
-    changing this term, **the gradient test must be rerun** (only it catches the
-    "right value, zero gradient" class of errors).
+    ⚠️ 不能加 @torch.no_grad()（必须保留图）。改这一项后**必须跑
+    test_instrument_consistency.py 的梯度测试**（"值对、梯度零"类错误只有它能抓）。
     """
     f = x0
     frames = [x0]
@@ -356,26 +319,21 @@ def stat_rollout_loss(model: FNO2d, x0: torch.Tensor, ref_spec: torch.Tensor,
         loss = loss + w_flux * flux_dev_loss(acc_p / K, ref_flux.expand(B, -1), lo, hi)
     if w_mse > 0 and targets is not None:
         loss = loss + w_mse * (tot_mse / K)
-    # ---- temporal dimension: the model's rho(d) is aligned to the truth's rho(d)
-    # This is the **only** loss term that constrains "how states connect"; all previous
-    # terms only look at the marginal statistics of the visited states.
+    # ---- 时间维：模型的 ρ(Δ) 要对齐真值的 ρ(Δ)
+    # 这一项是**唯一**约束"状态之间怎么连"的损失；前几项全都只看被访问到的状态的边缘统计。
     if w_time > 0 and ref_rho is not None:
         lag = min(rho_lag, K)
         rho_m = rollout_rho(frames, lag)
         loss = loss + w_time * ((rho_m - ref_rho[:lag + 1]) ** 2).mean()
-    # ---- fourth dimension: intermittency (flatness)
-    # Must be paired with w_time (see the comment on rollout_flat: this term alone
-    # cannot stop the "frozen basin").
+    # ---- 第四条维度：间歇性（平坦度）
+    # 必须与 w_time 配对（见 rollout_flat 的注释：单加这一项拦不住"冻结盆地"）。
     if w_flat > 0 and ref_flat is not None:
         flat_m = rollout_flat(frames)
         loss = loss + w_flat * ((flat_m - ref_flat) ** 2)
-    # ---- first-order temporal statistic: the **absolute magnitude** of adjacent-frame
-    # change (unnormalized)
-    # Complementary to w_time: rho is normalized ("not moving" trivially satisfies
-    # rho=1); this term is unnormalized (freezing -> 0, jitter -> 4-7x).
-    # **It is the only scalar that penalizes both "not moving" and "jittering"**, but it
-    # has its own "small-amplitude random walk" degeneracy (right step size, no direction
-    # memory) => **must be paired with w_time**.
+    # ---- 一阶时间统计：相邻帧变化的**绝对幅度**（未归一化）
+    # 与 w_time 互补：ρ 是归一化量（"不动"天然满足 ρ=1），本项未归一化（冻结→0、抖动→4–7×）。
+    # **它是唯一同时罚到"不动"与"乱抖"两个退化解的标量**，但自己有一个"小幅随机游走"的
+    # 退化解（步长对、方向无记忆）⇒ **必须与 w_time 配对**。
     if w_step > 0 and ref_step is not None:
         step_m = rollout_step(frames)
         loss = loss + w_step * ((step_m - ref_step) ** 2)
@@ -385,36 +343,30 @@ def stat_rollout_loss(model: FNO2d, x0: torch.Tensor, ref_spec: torch.Tensor,
 @torch.no_grad()
 def compute_ref_stats(tr: np.ndarray, dev: str, scale: float,
                       cache: str = "", chunk: int = 2) -> tuple[torch.Tensor, torch.Tensor]:
-    """Compute the truth's time-averaged E(k) and Pi_Z(k) from the **training data**;
-    returns each as [1, N//2+1].
+    """从**训练数据**算真值的时间平均 E(k) 与 Π_Z(k)，返回各 [1, N//2+1]。
 
-    Convention is exactly aligned with the reference in eval_free.py: **average over
-    frames within each window first, then average over windows** -- equivalent to
-    averaging over all frames (equal frame counts per window). An earlier version
-    divided by frame count instead of window count, suppressing the reference spectrum
-    51x and inflating M4_free to 5.27; hence the same convention here.
+    约定与 eval_free.py 的参考完全对齐：**先对每个窗口的帧取平均，再对窗口取平均**
+    ——等价于对全部帧取平均（因为每窗帧数相同）。曾因"除以帧数而非窗数"把参考谱
+    压低 51 倍、M4_free 虚高到 5.27，所以这里按同一个口径写。
 
-    WARNING: **uses tr only, never te.** eval_free's reference takes tr+te (that is
-    evaluation, full truth is fine), but this is a **training objective** -- mixing test
-    frames into it would be leakage. Both estimate the same physical quantity; the
-    difference comes only from the reference state's ~1e5-step slow fluctuation.
-    (Measurement to corroborate: on R1 this function gives E=1.2310, matching the
-    "training-segment E=1.2316" in the data-generation log, while the train+test global
-    mean is 1.1644 -- the difference is exactly that slow-fluctuation phase.)
+    ⚠️ **只用 tr，不用 te。** eval_free 的参考取 tr+te（那是评测，用全量真值合理），
+    但这里是**训练目标**——把测试帧掺进训练目标就成了泄漏。两者估计的是同一个
+    物理量，差异只来自参考态 ~10 万步的慢涨落。
+    （实测佐证：R1 上本函数给 E=1.2310，与数据生成日志里"训练段 E=1.2316"一致，
+    而训练/测试段整体均值是 1.1644 —— 差的正是那次慢涨落相位。）
 
-    Chunked computation: radial_flux_t computes a Jacobian plus three FFTs internally;
-    doing everything at once would blow up VRAM. Default chunk=2 (windows) ~ 102 frames
-    per chunk, measured safe; before increasing it, compute the complex64 FFT footprint
-    of chunk x nT frames (at 256^2, 1020 frames is already 535 MB, and the flux
-    intermediates take it to several GB).
+    分块计算：radial_flux_t 内部要算 Jacobian + 三次 FFT，一次全上会炸显存。
+    默认 chunk=2（窗）≈102 帧/块 —— 实测安全；改大之前先算一下
+    chunk×nT 帧的 complex64 FFT 占用（256² 下 1020 帧就是 535 MB，再加
+    flux 的中间量会到数 GB）。
 
-    The whole computation is deterministic (data-only), hence cached to disk -- measured
-    ~3 minutes per call, unaffordable to repeat across multi-arm experiments.
+    整个计算是确定性的（只依赖数据），故落盘缓存 —— 实测一次约 3 分钟，
+    多臂实验里白等不起。
     """
     nB, nT = tr.shape[0], tr.shape[1]
     if cache and os.path.exists(cache):
         d = np.load(cache)
-        print(f"      reference stats from cache {os.path.basename(cache)}")
+        print(f"      参考统计用缓存 {os.path.basename(cache)}")
         return (torch.from_numpy(d["spec"]).to(dev),
                 torch.from_numpy(d["flux"]).to(dev))
     acc_e = None
@@ -427,7 +379,7 @@ def compute_ref_stats(tr: np.ndarray, dev: str, scale: float,
             flat = t.reshape(-1, 1, t.shape[-2], t.shape[-1])
             e = radial_spectrum_t(flat)
             p = radial_flux_t(flat)
-            e = e.reshape(b, nT, -1).mean(dim=1)                     # average over frames first
+            e = e.reshape(b, nT, -1).mean(dim=1)                     # 先对帧平均
             p = p.reshape(b, nT, -1).mean(dim=1)
             acc_e = e.sum(0, keepdim=True) if acc_e is None else acc_e + e.sum(0, keepdim=True)
             acc_p = p.sum(0, keepdim=True) if acc_p is None else acc_p + p.sum(0, keepdim=True)
@@ -435,23 +387,22 @@ def compute_ref_stats(tr: np.ndarray, dev: str, scale: float,
     if cache:
         os.makedirs(os.path.dirname(cache), exist_ok=True)
         np.savez(cache, spec=ref_e.cpu().numpy(), flux=ref_p.cpu().numpy())
-        print(f"      reference stats cached -> {os.path.basename(cache)}")
+        print(f"      参考统计已缓存 -> {os.path.basename(cache)}")
     return ref_e, ref_p
 
 
-# --------------------------------------------------------------- data
+# --------------------------------------------------------------- 数据
 
 def make_sequences(cfg: SolverConfig, n_traj: int, steps: int, n_save: int,
                    seed0: int, tag: str = "", cache: str = "") -> tuple[np.ndarray, float]:
-    """Generate n_traj trajectories with n_save frames each. Returns ([n_traj, n_save, N, N], seconds).
+    """生成 n_traj 条轨迹，每条 n_save 帧。返回 ([n_traj, n_save, N, N], 耗时秒)。
 
-    Disk-cached: data generation is the most expensive step in the pipeline (~5 minutes
-    for 100 trajectories at N=64; ~40x that at N=256). With the cache, repeat experiments
-    pay only the training cost -- this is the dividing line for fast iteration.
+    带磁盘缓存：数据生成是整个流水线里最贵的一步（N=64 一百条约 5 分钟，
+    N=256 是它的 40 倍）。缓存后重复实验只付训练成本，这是能否快速迭代的分水岭。
     """
     if cache and os.path.exists(cache):
         d = np.load(cache)
-        print(f"    using cache {os.path.basename(cache)}  shape={d['seq'].shape}")
+        print(f"    使用缓存 {os.path.basename(cache)}  shape={d['seq'].shape}")
         return d["seq"], 0.0
 
     out = []
@@ -462,41 +413,36 @@ def make_sequences(cfg: SolverConfig, n_traj: int, steps: int, n_save: int,
         out.append(traj["fields"].astype(np.float32))
         if (i + 1) % max(n_traj // 4, 1) == 0:
             el = time.time() - t0
-            print(f"    generating {tag} {i + 1}/{n_traj}  elapsed {el:.0f}s  "
-                  f"projected total {el / (i + 1) * n_traj:.0f}s")
+            print(f"    生成 {tag} {i + 1}/{n_traj}  已用 {el:.0f}s  "
+                  f"预计总 {el / (i + 1) * n_traj:.0f}s")
     seq = np.stack(out)
     if cache:
         os.makedirs(os.path.dirname(cache), exist_ok=True)
         np.savez_compressed(cache, seq=seq)
-        print(f"    cached -> {cache}")
+        print(f"    已缓存 -> {cache}")
     return seq, (time.time() - t0)
 
 
-# ------------------------------------------------- windows from a stationary-state snapshot
+# ------------------------------------------------- 从定常态快照生成数据
 
 def _slow_fluctuation_report(E_arr: np.ndarray, n_train: int, win_gap: int,
                             diag_every: int) -> None:
-    """Slow-fluctuation self-check: is the sampling span wide enough, and are the
-    training and test segments from the same distribution?
+    """慢涨落自检：采样跨度够不够、训练段与测试段是否同分布。
 
-    This is the sole basis for "is the evaluation statistically trustworthy", so it
-    **must run even on a cache hit** (E_series is stored in the cache). One earlier
-    version returned early on cache hits and skipped the self-check -- forcing manual
-    recomputation afterwards, effectively putting the most important quality control
-    outside the cache.
+    这是"评测是否统计可信"的唯一依据，所以**缓存命中时也要跑**（E_series 存在缓存里）。
+    曾经有个版本在缓存命中时直接 return，把自检跳过了 —— 结果只能事后手工复算，
+    等于把最重要的质量控制放在了缓存之外。
     """
     if E_arr.size < 16:
-        print("    too few E(t) samples to judge whether the span is sufficient.")
+        print("    E(t) 样本太少，无法判断跨度是否足够。")
         return
-    print(f"    E(t): mean {E_arr.mean():.4f}  std {E_arr.std():.4f}"
-          f"(+-{E_arr.std() / E_arr.mean() * 100:.2f}%)"
-          f"  range [{E_arr.min():.4f}, {E_arr.max():.4f}]")
+    print(f"    E(t)：均值 {E_arr.mean():.4f}  标准差 {E_arr.std():.4f}"
+          f"（±{E_arr.std() / E_arr.mean() * 100:.2f}%）"
+          f"  范围 [{E_arr.min():.4f}, {E_arr.max():.4f}]")
 
-    # Criterion 1: correlation between the first and second halves.
-    # Deliberately NOT using "first zero crossing of the autocorrelation" -- the crossing
-    # time captures the **fast** fluctuation (measured ~700 steps on R1) and would
-    # produce false reassurance like "2.9 periods covered". What must be guarded against
-    # is the **slow** fluctuation.
+    # 判据一：前半段 vs 后半段的相关性。
+    # 刻意不用"自相关首次过零"——过零点捕到的是**快**涨落（R1 实测约 700 步），
+    # 会报出"覆盖了 2.9 个周期"这种虚假的安心感。要防的是**慢**涨落。
     if E_arr.size >= 16:
         x = E_arr - E_arr.mean()
 
@@ -506,90 +452,78 @@ def _slow_fluctuation_report(E_arr: np.ndarray, n_train: int, win_gap: int,
             return float(np.dot(a, b) / (np.sqrt(float(np.dot(a, a) * np.dot(b, b))) + 1e-30))
 
         ac4, ac2 = _ac(4), _ac(2)
-        print(f"    slow-fluctuation autocorr: lag = span/4 -> {ac4:+.2f}; lag = span/2 -> {ac2:+.2f}")
+        print(f"    慢涨落自相关：滞后 跨度/4 → {ac4:+.2f}；滞后 跨度/2 → {ac2:+.2f}")
         if ac2 > 0.5:
-            print("    WARNING: first and second halves still highly correlated -> the span does not cover one full low-frequency fluctuation period.")
+            print("    ⚠️ 前后半段仍高度相关 → 跨度未覆盖一个完整的低频涨落周期。")
         elif abs(ac2) < 0.35:
-            print("    OK: first and second halves are essentially decorrelated -> the sampling span is sufficient.")
+            print("    ✅ 前后半段已基本去相关 → 采样跨度足够。")
         else:
-            print("    ~: moderate correlation between halves; the span is barely sufficient.")
+            print("    △ 前后半段中等相关，跨度勉强够用。")
 
-    # Criterion 2 (more important): training and test segments must be from the same
-    # distribution. If they fall on different phases of the slow fluctuation, the model
-    # trains on a colder state and is tested on a hotter one; the error is systematically
-    # inflated -- and this bias has nothing to do with "conservation vs fidelity" and
-    # would contaminate all conclusions.
+    # 判据二（更要紧）：训练段与测试段必须同分布。
+    # 若两段落在慢涨落的不同相位，模型就在偏冷的状态上训练、偏热的状态上测试，
+    # 误差被系统性放大 —— 而这个偏差与"守恒 vs 保真"毫无关系，会污染全部结论。
     cut = int(round(n_train * win_gap / diag_every))
     cut = max(1, min(cut, E_arr.size - 1))
     a, b = E_arr[:cut], E_arr[cut:]
     rel = abs(b.mean() / a.mean() - 1.0) if a.mean() != 0 else float("nan")
-    print(f"    training segment E={a.mean():.4f}+-{a.std():.4f}   "
-          f"test segment E={b.mean():.4f}+-{b.std():.4f}   mean relative diff {rel * 100:.2f}%")
+    print(f"    训练段 E={a.mean():.4f}±{a.std():.4f}   "
+          f"测试段 E={b.mean():.4f}±{b.std():.4f}   均值相对差 {rel * 100:.2f}%")
     if rel < 0.05:
-        print("    OK: training and test segments are from the same distribution (mean diff < 5%).")
+        print("    ✅ 训练段与测试段同分布（均值差 < 5%）。")
     else:
-        print(f"    WARNING: the two segments' energy means differ by {rel * 100:.1f}%")
-        print("    -> This is a phase difference caused by the system's **intrinsic slow fluctuation** (measured")
-        print("       correlation time ~1e5 steps: structure functions saturate at 2*Var(E) at large scales -- a")
-        print("       stationary process, not a random walk). It is **not a systematic bias** -- moving the")
-        print("       split point changes the imbalance completely (six measured 2e5-step blocks average")
-        print("       1.15/1.29/1.19/1.69/1.30/1.09; the test segment happens to cover that one large fluctuation).")
-        print("       Impact: all models are compared on the same test set, so the **ranking is unaffected**,")
-        print("       but absolute errors are inflated. Requirement: also run an **energy-matched subset** as a robustness check, and report this phase difference honestly in the paper.")
+        print(f"    ⚠️ 两段能量均值差 {rel * 100:.1f}%")
+        print("    → 这是该系统**固有的慢涨落**造成的相位差（实测相关时间约 10 万步量级：")
+        print("      结构函数在大尺度处饱和于 2·Var(E)，是定常过程而非随机漫走）。")
+        print("      它**不是系统偏差** —— 换个切分点，失衡大小会完全不同（实测 6 个 20 万步")
+        print("      块均值为 1.15/1.29/1.19/1.69/1.30/1.09，测试段恰好覆盖了那次大涨落）。")
+        print("      影响：所有模型在同一测试集上比较，**排序不受影响**，但绝对误差会被放大。")
+        print("      要求：另跑一次**能量匹配子集**（analyze_split_balance.py → --test-subset）")
+        print("      作为稳健性检验，并在论文里如实报告这个相位差。")
 
 
 def make_windows_from_state(state_path: str, n_train: int, n_test: int, n_save: int,
                             frame_stride: int, win_gap: int, burn_in: int = 0,
                             cache: str = "",
                             ckpt_every: int = 20000) -> tuple[np.ndarray, np.ndarray, float]:
-    """Start from the reference state's stationary-state snapshot, run one long
-    trajectory, and cut it into non-overlapping windows.
+    """从参考态的定常态快照出发，跑一条长轨迹，切成互不重叠的窗口。
 
-    Returns (training windows [n_train, n_save, N, N], test windows [n_test, n_save, N, N], seconds).
+    返回 (训练窗口 [n_train, n_save, N, N], 测试窗口 [n_test, n_save, N, N], 耗时)。
 
-    **Why cutting this way is valid, without spinning up N different initial conditions:**
-    The forcing is deterministic (sin(4y)); damping and viscosity are dissipative ->
-    the system has a unique attractor. Any initial condition converges to the same
-    statistical stationary state. So "N different initial conditions" merely give N
-    different time segments of the same attractor; taking different time segments of one
-    long trajectory is statistically equivalent and vastly cheaper (by a factor of N,
-    not a little).
+    **为什么可以这样切，而不必给 N 个不同初值各自 spin-up：**
+    强迫是确定性的（sin(4y)），阻尼与粘性都是耗散的 → 系统有唯一吸引子。
+    从任意初值出发最终都收敛到同一个统计定常态。所以"N 个不同初值"给出的
+    不过是同一吸引子的 N 段不同时间序列；直接取一条长轨迹的不同时间段
+    在统计上等价，而且便宜得多（不是一点点，是 N 倍）。
 
-    **Leakage protection (three rules, all mandatory):**
-    (1) windows do not overlap: requires win_gap > single-window span, else raise --
-        never pass silently;
-    (2) training windows first, test windows after, naturally separated in time;
-    (3) augmentation applies to the training set only (guaranteed by the caller --
-        applying it to the test set would make multiple test samples copies of the same
-        data and artificially shrink the error bars).
+    **泄漏防护（三条，缺一不可）：**
+    ① 窗口不重叠：要求 win_gap > 单窗跨度，不满足直接报错，不静默放过；
+    ② 训练窗口在前、测试窗口在后，时间上自然隔开；
+    ③ 增广只作用在训练集（由调用方保证 —— 用在测试集会让多个测试样本
+       变成同一份数据的副本，人为压低误差棒）。
 
-    **Checkpoint/resume (active when cache is given):**
-    - every completed window is written to disk immediately as `cache.wins/wNNN.npy`
-      (windows are independent, hence naturally resumable without recomputation);
-    - every ckpt_every steps the solver state is written atomically to `cache.ckpt.npz`
-      (with omega_hat, step count, E_series).
-    Rerunning with the same cache resumes automatically after an interruption. Cost
-    lesson: losing 2.5 h in calibration on 2026-09-26 due to missing checkpoints; without
-    them here, pausing ten minutes early would cost 2.2 h.
+    **断点续跑（给定 cache 时生效）：**
+    - 每个窗口收齐即落盘 `cache.wins/wNNN.npy`（窗口彼此独立，天然可续，不重算）；
+    - 每 ckpt_every 步原子写一次求解器状态到 `cache.ckpt.npz`（含 omega_hat、步数、E_series）。
+    被中断后以同一 cache 重跑即自动接续。成本教训：2026-09-26 标定因无断点白丢 2.5 h；
+    若这里没有断点，早十分钟按暂停就会白丢 2.2 h。
     """
     span = (n_save - 1) * frame_stride
     if win_gap <= span:
         raise SystemExit(
-            f"--win-gap({win_gap}) must be strictly greater than the single-window span({span}), "
-            f"otherwise training and test windows overlap -- that is data leakage, "
-            f"which must never pass silently")
+            f"--win-gap({win_gap}) 必须严格大于单窗跨度({span})，"
+            f"否则训练与测试窗口会重叠 —— 这是数据泄漏，不允许静默通过")
     n_win = n_train + n_test
     total = (n_win - 1) * win_gap + span
     diag_every = 100
-    # checkpoints must land on multiples of diag_every, otherwise a resume would insert
-    # duplicate samples into E_series
+    # 检查点必须落在 diag_every 的整数倍上，否则续跑会在 E_series 里插进重复样本
     ckpt_every = max(diag_every, (ckpt_every // diag_every) * diag_every)
 
-    # ---- cache hit: return directly, but **the self-check still runs**
+    # ---- 缓存命中：直接返回，但**自检照跑**
     if cache and os.path.exists(cache):
         d = np.load(cache)
-        print(f"    using cache {os.path.basename(cache)}  "
-              f"train {d['tr'].shape} / test {d['te'].shape}")
+        print(f"    使用缓存 {os.path.basename(cache)}  "
+              f"训练 {d['tr'].shape} / 测试 {d['te'].shape}")
         _slow_fluctuation_report(np.asarray(d["E_series"], dtype=float),
                                  n_train, win_gap, int(d["diag_every"]))
         return d["tr"], d["te"], 0.0
@@ -598,10 +532,10 @@ def make_windows_from_state(state_path: str, n_train: int, n_test: int, n_save: 
         meta = z["meta"].item()
         w0 = np.asarray(z["omega_hat"]).astype(np.complex128)
     cfg = SolverConfig(**meta["config"])
-    print(f"    snapshot {os.path.basename(state_path)}: "
+    print(f"    快照 {os.path.basename(state_path)}："
           f"E={meta['snapshot_E']:.4f} Z={meta['snapshot_Z']:.4f} nu={cfg.nu:g}")
-    print(f"    long trajectory {total + burn_in:,} steps (incl. burn-in {burn_in:,}) -> {n_win} windows"
-          f" (each {n_save} frames x stride {frame_stride} = {span} steps; gap {win_gap} steps -> no overlap)")
+    print(f"    长轨迹 {total + burn_in:,} 步（含 burn-in {burn_in:,}）→ 切 {n_win} 个窗口"
+          f"（每窗 {n_save} 帧 × 步距 {frame_stride} = {span} 步；窗间距 {win_gap} 步 → 不重叠）")
 
     sim = SpectralNS2D(cfg)
     sim.omega_hat = w0
@@ -624,16 +558,15 @@ def make_windows_from_state(state_path: str, n_train: int, n_test: int, n_save: 
 
     start_s, E_series = 0, []
     if ckpt and os.path.exists(ckpt):
-        # the handle must be closed explicitly via `with`. On Windows, np.load keeps the
-        # file open, and a subsequent os.replace over the same path then raises WinError 5
-        # (access denied) -- hit in practice (the first resume test failed precisely when
-        # writing the checkpoint right after).
+        # 必须用 with 显式关闭句柄。Windows 下 np.load 会让文件保持打开状态，
+        # 之后 os.replace 覆盖同一路径就会报 WinError 5（拒绝访问）——
+        # 这个坑是实测撞出来的（第一次跑通续跑逻辑，紧接着写检查点就失败）。
         with np.load(ckpt, allow_pickle=True) as zz:
             sim.omega_hat = np.asarray(zz["omega_hat"]).astype(np.complex128)
             start_s = int(zz["step"])
             E_series = [float(v) for v in zz["E_series"]]
-        print(f"    [ckpt] resumed from checkpoint: {start_s:,}/{T:,} steps done"
-              f" (config unchanged; a resumed run is equivalent to an uninterrupted one)", flush=True)
+        print(f"    [ckpt] 从检查点接续：已完成 {start_s:,}/{T:,} 步"
+              f"（配置未变，续跑与不中断等价）", flush=True)
     n_loaded = 0
     if win_dir:
         for ii in range(n_win):
@@ -641,7 +574,7 @@ def make_windows_from_state(state_path: str, n_train: int, n_test: int, n_save: 
                 frames[ii] = np.load(_wpath(ii))
                 n_loaded += 1
         if n_loaded:
-            print(f"    read back {n_loaded} completed windows from disk (no recomputation)")
+            print(f"    已从磁盘读回 {n_loaded} 个已完成的窗口（不重算）")
 
     t0 = time.time()
     for s in range(start_s, T + 1):
@@ -651,24 +584,23 @@ def make_windows_from_state(state_path: str, n_train: int, n_test: int, n_save: 
         if hit is not None:
             frames[hit[0], hit[1]] = np.fft.ifft2(sim.omega_hat).real
             if hit[1] == n_save - 1 and win_dir:
-                np.save(_wpath(hit[0]), frames[hit[0]])   # write as soon as complete
+                np.save(_wpath(hit[0]), frames[hit[0]])   # 收齐即落盘
         if s < T:
             sim.step()
         step_done = s + 1 - start_s
-        # print every 10% or every ckpt_every steps (whichever is smaller): long runs must
-        # show progress, otherwise a 15-hour job produces one line after 90+ minutes and
-        # problems go unnoticed.
+        # 每 10% 或每 ckpt_every 步（取小者）打一条：长跑必须有进度可看，
+        # 否则 15 小时的任务九十几分钟才出一行，出问题也发现不了。
         print_every = max(1, min(max(1, (T - start_s) // 10), ckpt_every))
         if step_done > 0 and step_done % print_every == 0:
             el = time.time() - t0
-            print(f"      slicing {s + 1:,}/{T:,}  elapsed {el:.0f}s  eta "
+            print(f"      切片 {s + 1:,}/{T:,}  已用 {el:.0f}s  预计剩余 "
                   f"{el / step_done * (T - s - 1):.0f}s  E={sim.energy():.4e}", flush=True)
         if ckpt and step_done > 0 and s + 1 < T and (s + 1) % ckpt_every == 0:
             tmp = ckpt + ".tmp"
             with open(tmp, "wb") as fh:
                 np.savez(fh, omega_hat=sim.omega_hat, step=np.array(s + 1),
                          E_series=np.array(E_series, dtype=float))
-            os.replace(tmp, ckpt)     # atomic: a kill never leaves half a file
+            os.replace(tmp, ckpt)     # 原子：被杀也不会留下半个文件
 
     wall = time.time() - t0
     tr, te = frames[:n_train], frames[n_train:]
@@ -679,32 +611,30 @@ def make_windows_from_state(state_path: str, n_train: int, n_test: int, n_save: 
         os.makedirs(os.path.dirname(cache), exist_ok=True)
         np.savez_compressed(cache, tr=tr, te=te, E_series=E_arr,
                             diag_every=diag_every)
-        print(f"    cached -> {cache}")
-        # WARNING: **never do batch deletions inside a run.**
-        # Measured: the deletion guard in this environment intercepts at the **sandbox
-        # layer**; `shutil.rmtree(ignore_errors=True)` does not help -- the process is
-        # terminated outright and `ignore_errors` never takes effect.
-        # The cost has been paid twice: v2 and v3 were both interrupted "after the cache
-        # was written", killing training and all outputs. So only **report** leftovers
-        # here and leave cleanup to a separate command (shards are ~1 GB, harmless).
+        print(f"    已缓存 -> {cache}")
+        # ⚠️ **不要在 run 里做批量删除。**
+        # 实测：本环境的删除护栏是在**沙箱层拦截**的，`shutil.rmtree(ignore_errors=True)`
+        # 也拦不住 —— 被拦时进程直接终止，`ignore_errors` 根本来不及生效。
+        # 代价已经付过两次：v2 与 v3 都在"缓存写完之后"被打断，训练与产物一行没执行。
+        # 所以这里只**报告**残留，交给人工/独立命令清理（分片约 1 GB，无害）。
         left = []
         if win_dir and os.path.isdir(win_dir):
-            left.append(f"shard directory ({len(os.listdir(win_dir))} files)")
+            left.append(f"分片目录（{len(os.listdir(win_dir))} 个文件）")
         if ckpt and os.path.exists(ckpt):
-            left.append("solver checkpoint")
+            left.append("求解器检查点")
         if left:
-            print(f"    intermediate products left on disk: {', '.join(left)}")
-            print(f"      (the cache is self-sufficient; these are intermediates only; "
-                  f"not affected by the sandbox deletion guard -- please clean up manually)")
+            print(f"    过程产物保留在磁盘：{'、'.join(left)}")
+            print(f"      （缓存已自足，这些只是中间产物；不受沙箱删除护栏影响，"
+                  f"请手动清理）")
         else:
-            print("    no intermediate products left")
+            print("    无过程产物残留")
     return tr, te, wall
 
 
-# ------------------------------------------------------- invariants (torch)
+# ------------------------------------------------------- 不变量（torch）
 
 def energy_t(f: torch.Tensor) -> torch.Tensor:
-    """Normalization identical to metrics.py: E = 0.5*sum|omega_hat|^2/k^2 / N^4, returns [B]."""
+    """与 metrics.py 完全一致的归一化：E = 0.5·Σ|ω̂|²/k² / N⁴，返回 [B]。"""
     N = f.shape[-1]
     w = torch.fft.fft2(f, dim=(-2, -1))
     kx = torch.fft.fftfreq(N, 1.0 / N, device=f.device)
@@ -714,17 +644,14 @@ def energy_t(f: torch.Tensor) -> torch.Tensor:
 
 
 def enstrophy_t(f: torch.Tensor) -> torch.Tensor:
-    """Identical to metrics.py: Z = 0.5*sum_{k!=0}|omega_hat|^2 / N^4.
+    """与 metrics.py 一致：Z = 0.5·Σ_{k≠0}|ω̂|² / N⁴。
 
-    **The zero mode must be excluded.** metrics._invariants goes through `_put()`,
-    which zeroes omega_hat[0,0] before computing; energy_t also excludes the zero mode
-    via `nz = K2 > 0`. If the DC mode were included here, then once the model output
-    carries a nonzero mean (entirely possible for an FNO), the `global_z` / `global_ez`
-    projections would pin **a different quantity** than what M2 actually measures -- and
-    "we constrained it but it did not help" would become an illusion.
+    **必须排除零模。** metrics._invariants 走 `_put()`，会先把 ω̂[0,0] 置零再算；
+    energy_t 也用 `nz = K2 > 0` 排除零模。若这里把 DC 算进去，模型输出一旦带上
+    非零均值（FNO 完全可能），`global_z` / `global_ez` 投影钉住的就是**另一个量**，
+    和 M2 实际测的指标对不上 —— 那会让"约束了却没用"这类结论变成假象。
 
-    This was a real bug caught by the audit: on synthetic fields with DC, the two
-    definitions differ by **77%**.
+    这是审计抓出来的真错：在带 DC 的合成场上，两种定义差 **77%**。
     """
     N = f.shape[-1]
     w = torch.fft.fft2(f, dim=(-2, -1))
@@ -734,31 +661,30 @@ def enstrophy_t(f: torch.Tensor) -> torch.Tensor:
     return 0.5 * (w[..., nz].abs() ** 2).sum(-1) / N ** 4
 
 
-# --------------------------------------------------------------- rollout machinery
+# --------------------------------------------------------------- 推演
 
 _SHELL_IDX: dict[int, tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = {}
 
 
 def _shell_maps(N: int, dev) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """For each (kx,ky) mode: its integer wavenumber shell, its k^2, and whether it lies
-    inside the shell range.
+    """每个 (kx,ky) 模态所属的整数波数壳层、它的 k²、以及它是否落在壳层范围内。
 
-    **Trap 1**: the |k| at the square corners goes up to sqrt(2)*(N/2) ~ 181, while the
-    radial spectrum has only N/2+1 = 129 bins. metrics.py's convention is to **drop
-    out-of-range modes**, and this must match exactly, otherwise the model-side and
-    metric-side spectrum definitions disagree (which would make "fidelity" comparisons
-    meaningless).
+    **坑一**：正方形角落的 |k| 最大到 √2·(N/2) ≈ 181，而径向谱只有 N/2+1 = 129 个 bin。
+    metrics.py 的约定是**把超范围的模态丢掉**，这里必须一致，否则模型侧和指标侧的
+    能谱定义就对不上（那会让"保真度"的比较失去意义）。
 
-    **Trap 2**: index_add_ requires source and target to have the same rank, so the
-    per-mode energy must be [B, N*N] rather than [N*N].
+    **坑二**：index_add_ 要求 source 与目标同维，所以逐模态能量必须是 [B, N*N] 而不是 [N*N]。
 
-    Shell partition is tied to the grid -> cache it, do not recompute every call.
+    壳层划分与网格绑定 → 缓存，别每次重算。
     """
     if N not in _SHELL_IDX:
         kx = torch.fft.fftfreq(N, 1.0 / N)
         K2 = (kx[:, None] ** 2 + kx[None, :] ** 2).flatten()
-        raw = torch.round(torch.sqrt(K2)).long()
-        in_range = raw <= N // 2
+        kabs = torch.sqrt(K2)
+        raw = torch.round(kabs).long()
+        # 与 solver2d.radial_spectrum / spectral_flux 的 F08 修复一致：
+        # 按严格物理半径 |k| <= N/2 判界，不能只用 round(|k|)（Nyquist 角落会被误收）。
+        in_range = kabs <= N // 2
         _SHELL_IDX[N] = (raw.clamp(max=N // 2), K2, in_range)
     idx, K2, in_range = _SHELL_IDX[N]
     return idx.to(dev), K2.to(dev), in_range.to(dev)
@@ -766,7 +692,7 @@ def _shell_maps(N: int, dev) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
 
 def _mode_energy(w: torch.Tensor, K2: torch.Tensor, in_range: torch.Tensor,
                  N: int) -> torch.Tensor:
-    """Per-mode energy [B, N*N], normalized as in metrics.py; out-of-range modes set to 0."""
+    """逐模态能量 [B, N*N]，归一化与 metrics.py 一致；超范围模态置 0。"""
     B = w.shape[0]
     valid = (K2 > 0) & in_range
     em = torch.zeros(B, K2.numel(), device=w.device, dtype=w.real.dtype)
@@ -774,26 +700,22 @@ def _mode_energy(w: torch.Tensor, K2: torch.Tensor, in_range: torch.Tensor,
     return em
 
 
-# ---- deterministic "sum by shell" (added 2026-10-07) ----
+# ---- 确定性的「按壳层累加」（2026-10-07 加入）----
 _SHELL_ONEHOT: dict = {}
 
 
 def _shell_sum(values: torch.Tensor, idx: torch.Tensor, K: int) -> torch.Tensor:
-    """Accumulate [B, tot] into [B, K] by idx -- a **deterministic** implementation.
+    """把 [B, tot] 按 idx 累加为 [B, K] —— **确定性**实现。
 
-    WARNING: no index_add_ -- the CUDA implementation uses atomicAdd and is
-       **non-deterministic** (measured 2026-10-07: five runs on the same input,
-       bitwise different results).
-    WARNING: no cumsum either (also non-deterministic; noted in radial_flux_t).
-    => use a one-hot matrix multiply: matmul is **measured deterministic** in this
-       setting, and the one-hot matrix can be cached (depends only on tot/K/device/dtype).
-       Numerical difference ~4e-5 (float32 accumulation order); cost 0.5 ms per call
-       (vs 0.05 ms for index_add_) -- negligible against a 30 min arm.
+    ⚠️ 不用 index_add_：CUDA 的实现走 atomicAdd，**非确定**
+       （2026-10-07 实测：同一输入跑 5 次，结果逐位不同）。
+    ⚠️ 也不用 cumsum（同样非确定，已在 radial_flux_t 里注明）。
+    ⇒ 用 one-hot 矩阵乘：matmul 在该场景下**实测确定**，且 one-hot 可缓存
+      （只依赖 tot/K/device/dtype）。数值差 ~4e-5（float32 累加顺序差异），
+      耗时 0.5 ms/次（vs index_add_ 的 0.05 ms）—— 相对单臂 30 min 可忽略。
 
-    **Must be differentiable** (needed by the spectral loss): the gradient of matmul is
-    likewise deterministic => satisfied.
-    Same spirit as the radial_spectrum_t comment: **only a gradient test catches the
-    "right value, zero gradient" class of errors**.
+    **必须可微**（谱损失要用）：matmul 的梯度同样是确定的 ⇒ 满足。
+    与 radial_spectrum_t 的注释同一精神：**"值对、梯度零"这类错误只有梯度测试能抓**。
     """
     key = (values.shape[1], K, str(values.device), values.dtype)
     oh = _SHELL_ONEHOT.get(key)
@@ -805,16 +727,14 @@ def _shell_sum(values: torch.Tensor, idx: torch.Tensor, K: int) -> torch.Tensor:
 
 
 def radial_spectrum_t(f: torch.Tensor) -> torch.Tensor:
-    """Per-shell energy spectrum E(k), returns [B, N//2+1].
+    """逐壳层能谱 E(k)，返回 [B, N//2+1]。
 
-    **Absolutely must not be decorated with @torch.no_grad().** It is used in two places:
-      - the inference-time band_e projection (called inside @torch.no_grad() rollout -- safe);
-      - the training-time spectral loss (**must be differentiable**).
-    Once it was decorated, and the consequence was: the spectral-loss value printed as
-    usual, backward ran as usual, but the gradient of that term was identically zero --
-    retraining with any lambda produced bitwise identical trajectories (measured: the
-    per-row loss components for lambda=0.3/1/3 were exactly the same). **Only a gradient
-    test catches this "right value, zero gradient" class of errors.**
+    **绝对不能加 @torch.no_grad()。** 它同时被两处使用：
+      - 推理期的 band_e 投影（在 @torch.no_grad() 的 rollout 内调用，安全）；
+      - 训练期的谱损失（**必须可微**）。
+    曾经加了装饰器，后果是：谱损失的值照常打印、backward 照常执行，
+    但那一项的梯度恒为 0 —— 换任何 λ 训练轨迹都逐位相同（实测 λ=0.3/1/3
+    的每行损失分量完全一样）。**这类"值对、梯度零"的错误，只有梯度测试能抓。**
     """
     N = f.shape[-1]
     w = torch.fft.fft2(f, dim=(-2, -1))
@@ -825,12 +745,10 @@ def radial_spectrum_t(f: torch.Tensor) -> torch.Tensor:
 
 @torch.no_grad()
 def project_band_e(f: torch.Tensor, spec0: torch.Tensor) -> torch.Tensor:
-    """Project f's **per-shell** energy spectrum E(k) exactly back to spec0 -> this is the "spectral constraint".
+    """把 f 的**逐壳层**能谱 E(k) 精确投影回 spec0 → 这是"谱约束"。
 
-    It is far stronger than the global constraints: a global constraint pins only the
-    total (one number), while the spectral constraint requires the energy at **every
-    wavenumber** to match. The paper's core distinction is "state vs process", and this
-    is its counterpart in constraint design.
+    它比全局约束强得多：全局约束只钉住总和（1 个数），谱约束要求**每个波数上的
+    能量**都对。本文的核心区分是"状态 vs 过程"，这条正是它在约束设计里的对应物。
     """
     N = f.shape[-1]
     B = f.shape[0]
@@ -839,9 +757,9 @@ def project_band_e(f: torch.Tensor, spec0: torch.Tensor) -> torch.Tensor:
     em = _mode_energy(w, K2, in_range, N)
     cur = _shell_sum(em, idx, N // 2 + 1)
     scale_shell = torch.sqrt(spec0 / cur.clamp_min(1e-30))
-    scale_shell[:, 0] = 1.0                      # the zero mode has no energy definition; pass it through
+    scale_shell[:, 0] = 1.0                      # 零模无能量定义，放行
     scale_mode = scale_shell.gather(1, idx.unsqueeze(0).expand(B, -1))
-    # out-of-range (corner) modes do not participate in the projection; keep them as-is
+    # 超范围（角落）模态不参与投影，保持原样
     scale_mode = torch.where(in_range.unsqueeze(0), scale_mode,
                              torch.ones_like(scale_mode))
     scale_mode = torch.nan_to_num(scale_mode, nan=1.0, posinf=1.0)
@@ -850,10 +768,10 @@ def project_band_e(f: torch.Tensor, spec0: torch.Tensor) -> torch.Tensor:
 
 
 def flux_hat_t(f: torch.Tensor) -> torch.Tensor:
-    """Jhat(psi, omega), dealiased. Same definition as solver2d._jacobian_hat, **differentiable**.
+    """Ĵ(ψ, ω)，带去混叠。与 solver2d._jacobian_hat 同定义，**可微**。
 
-    J(psi,omega) = dpsi/dx * domega/dy - dpsi/dy * domega/dx, psi_hat = -omega_hat/k^2 (zero at k=0).
-    The dealiasing kcut matches the solver (dealias x N/2 = N/3).
+    J(ψ,ω) = ∂ψ/∂x·∂ω/∂y − ∂ψ/∂y·∂ω/∂x，ψ̂ = −ω̂/k²（k=0 处置零）。
+    去混叠用的 kcut 与求解器一致（dealias × N/2 = N/3）。
     """
     N = f.shape[-1]
     B = f.shape[0]
@@ -880,14 +798,13 @@ def flux_hat_t(f: torch.Tensor) -> torch.Tensor:
 
 
 def radial_flux_t(f: torch.Tensor) -> torch.Tensor:
-    """Per-shell enstrophy flux Pi_Z(k), **differentiable**. Returns [B, N//2+1].
+    """逐壳层拟涡能通量 Π_Z(k)，**可微**。返回 [B, N//2+1]。
 
-    Pi_Z(k) := (1/N^4)*sum_{|k'|<=k} Re[conj(omega_hat)_{k'} * Jhat_{k'}]
+    Π_Z(k) := (1/N⁴)·Σ_{|k'|≤k} Re[ω̂*_{k'}·Ĵ_{k'}]
 
-    **It must be the same quantity as the evaluation metric.** If the flux loss were
-    defined differently from M5, a "flux-specialist model" would not be specializing in
-    what we measure, and the whole experiment would lose meaning. Verified pointwise
-    against metrics._flux by the instrument-consistency tests.
+    **必须是和评测指标同一个量。** 通量损失若与 M5 的定义不一致，
+    "专攻通量的模型"就不是在专攻我们测的东西，整个实验失去意义。
+    已由 test_instrument_consistency.py 与 metrics._flux 逐点比对齐。
     """
     N = f.shape[-1]
     B = f.shape[0]
@@ -896,17 +813,16 @@ def radial_flux_t(f: torch.Tensor) -> torch.Tensor:
     integrand = (torch.conj(w) * jh).real.reshape(B, -1) / N ** 4
     idx, _k2, in_range = _shell_maps(N, f.device)
     band = _shell_sum(integrand * in_range.to(integrand.dtype), idx, N // 2 + 1)
-    # WARNING: no torch.cumsum -- the CUDA cumsum_cuda_kernel has **no deterministic
-    #    implementation** (measured 2026-10-06: torch.use_deterministic_algorithms(True)
-    #    warns about it, and same-seed reruns produce different model.pt md5s).
-    #    => replace the prefix sum with an upper-triangular matrix multiply: matmul has a
-    #    deterministic implementation in deterministic mode. The tensor has only N//2+1
-    #    columns (129 at 256^2), so the 129^2 cost is negligible; gradients are equivalent.
-    # CORRECTION 2026-12-18: the 10-06 version used tril, which computes the SUFFIX sum
-    #    out[k] = sum_{j>=k} band[j] = band[-1] - Pi(k-1) (i.e. -Pi(k-1) when sum Pi = 0):
-    #    a sign flip plus a one-shell shift (caught by the independent float64 E2 check;
-    #    test_instrument_consistency.py fails on it with relative difference 1.00).
-    #    Prefix sum = band @ triu: (band @ U)[k] = sum_j band[j] * [j <= k].
+    # ⚠️ 不能用 torch.cumsum：CUDA 的 cumsum_cuda_kernel **没有确定性实现**
+    #    （2026-10-06 实测：torch.use_deterministic_algorithms(True) 会对此发警告，
+    #      同 seed 重跑的 model.pt md5 因此不同）。
+    #    ⇒ 用上三角矩阵乘法替代前缀和：matmul 在确定性模式下有确定性实现。
+    #    张量只有 N//2+1 列（256² 时 = 129），129² 的开销可忽略；梯度等价。
+    # 🔴 2026-12-18 更正：10-06 那版写成了 tril，算出来是**后缀和**
+    #      out[k] = Σ_{j≥k} band[j] = band[-1] − Π(k−1)（ΣΠ≈0 时 ≈ −Π(k−1)），
+    #      即整体反号 + 错位一个壳层（E2 的 float64 独立实现抓出来的）。
+    #      test_instrument_consistency.py 那次 FAIL（相对差 1.00）确认了这一点。
+    #      前缀和 = band @ triu（检查：(band @ U)[k] = Σ_j band[j]·[j≤k]）。
     Kc = band.shape[1]
     _U = torch.triu(torch.ones(Kc, Kc, device=band.device, dtype=band.dtype))
     return band @ _U
@@ -914,12 +830,10 @@ def radial_flux_t(f: torch.Tensor) -> torch.Tensor:
 
 def spectral_log_loss(pred_spec: torch.Tensor, true_spec: torch.Tensor,
                       lo: int, hi: int) -> torch.Tensor:
-    """Per-shell log-spectrum deviation (averaged only over shells where the truth is
-    above the dynamic-range floor).
+    """逐壳层对数能谱偏差（只在真值能量高于动态范围下限的壳层上平均）。
 
-    The dynamic-range floor is essential: on shells where the truth has dropped to
-    machine noise, the log ratio produces huge spurious gradients. Same convention as
-    metrics._valid_shells (rel=1e-8).
+    动态范围下限不能省：真值落到机器噪声的壳层上，比值的对数会给出巨大的假梯度。
+    与 metrics._valid_shells 的取舍一致（rel=1e-8）。
     """
     a = pred_spec[:, lo:hi + 1]
     b = true_spec[:, lo:hi + 1]
@@ -931,12 +845,11 @@ def spectral_log_loss(pred_spec: torch.Tensor, true_spec: torch.Tensor,
 
 def flux_dev_loss(pred_flux: torch.Tensor, true_flux: torch.Tensor,
                   lo: int, hi: int) -> torch.Tensor:
-    """Flux deviation loss, normalized **exactly as** metrics.flux_deviation (M5):
-    mean|dPi| / sqrt(mean(Pi_true^2)).
+    """通量偏差损失，归一化与 metrics.flux_deviation（M5）**完全一致**：
+    mean|ΔΠ| / sqrt(mean(Π_true²))。
 
-    Uses the truth RMS rather than sum|Pi|: the flux has positive and negative parts
-    that cancel; using a sum of absolute values yields astronomical numbers when both
-    numerator and denominator tend to zero (a trap already hit in the metric unit tests).
+    用真值 RMS 而不是 Σ|Π|：通量沿波数有正负抵消，用绝对值之和会在
+    分子分母同时趋零时给出天文数字（这个坑在指标单元测试里已经踩过）。
     """
     a = pred_flux[:, lo:hi + 1]
     b = true_flux[:, lo:hi + 1]
@@ -946,12 +859,10 @@ def flux_dev_loss(pred_flux: torch.Tensor, true_flux: torch.Tensor,
 
 @torch.no_grad()
 def apply_constraint(pred: torch.Tensor, ref: torch.Tensor, mode: str) -> torch.Tensor:
-    """Apply the constraint to the **one-step** prediction; ref is that step's input (the
-    reference state the constraint pins to).
+    """把约束施加到**单步**预测上；ref 是该步的输入（约束要钉住的参考状态）。
 
-    Corresponds to the step-by-step projection in rollout, but under one-step evaluation
-    every step starts from the truth, so the reference comes from the **input frame**
-    rather than the rollout's initial value.
+    与 rollout 里的逐级投影对应，但单步评测下每一步都从真值出发，
+    所以参考量取自**输入帧**，而不是推演初值。
     """
     if mode == "none":
         return pred
@@ -971,18 +882,17 @@ def apply_constraint(pred: torch.Tensor, ref: torch.Tensor, mode: str) -> torch.
 @torch.no_grad()
 def rollout(model: FNO2d, f0: torch.Tensor, n_steps: int,
             conserve: str = "none") -> torch.Tensor:
-    """Autoregressive rollout; conserve selects "where the constraint is applied" (the
-    experimental independent variable):
+    """自回归推演，conserve 指定"约束加在哪里"（这是 M2 的实验自变量）：
 
-      none       no constraint
-      global_e   project the **total energy** back to the initial value every step
-      global_z   project the **total enstrophy** back every step
-      global_ez  project both
-      band_e     project the **per-wavenumber spectrum E(k)** back every step (spectral constraint)
-                 <- the mode this paper cares most about: global vs spectral
+      none       不加约束
+      global_e   每步把**总能量**投影回初值（全局总量约束）
+      global_z   每步把**总拟涡能**投影回初值
+      global_ez  两者都投影
+      band_e     每步把**逐波数能谱 E(k)** 投影回初值（谱约束）
+                 ← 本文最关心的那一档：全局 vs 谱
 
-    Note: these constraints are **inference-time post-processing**. Training-time soft
-    penalties and in-network constraints are two other routes, not implemented here.
+    注意：这些约束都是**推演时的后处理**。训练期软惩罚与网络内部约束是另外两档，
+    尚未实现（见 SPEC.md 的 M2 待办）。
     """
     model.eval()
     f = f0
@@ -1004,8 +914,10 @@ def rollout(model: FNO2d, f0: torch.Tensor, n_steps: int,
     return torch.stack(frames, dim=1)      # [B, T, 1, N, N]
 
 
+# --------------------------------------------------------------- 主流程
+
 def main() -> int:
-    ap = argparse.ArgumentParser(description="minimal training loop")
+    ap = argparse.ArgumentParser(description="最小训练闭环")
     ap.add_argument("--N", type=int, default=64)
     ap.add_argument("--nu", type=float, default=1e-3)
     ap.add_argument("--dt", type=float, default=5e-4)
@@ -1019,163 +931,135 @@ def main() -> int:
     ap.add_argument("--lr", type=float, default=1e-3)
     ap.add_argument("--width", type=int, default=32)
     ap.add_argument("--modes", type=int, default=16)
+    ap.add_argument("--arch", type=str, default="fno", choices=["fno", "cnn"],
+                    help="backbone: fno (default) or cnn (E7/B1 non-spectral control)")
     ap.add_argument("--conserve", type=str, default="all",
-                    help="constraint modes, comma-separated; 'all' expands to all five. "
-                         "Options: none / global_e / global_z / global_ez / band_e. "
-                         "The ranking test needs >=4 models to be meaningful")
+                    help="约束模式，逗号分隔；'all' 展开为全部五档。"
+                         "可选 none / global_e / global_z / global_ez / band_e。"
+                         "M2 的 H1/H3 需要 ≥4 个模型才谈得上排序检验")
     ap.add_argument("--roll-steps", type=int, default=0,
-                    help="rollout steps; 0 = use the full test sequence length")
+                    help="推演步数；0 表示用满测试序列长度")
     ap.add_argument("--augment", action="store_true",
-                    help="rotation/mirror augmentation x8 (an exact symmetry for isotropic turbulence, zero cost)")
+                    help="旋转/镜像增广 ×8（各向同性湍流下是严格对称，零成本）")
     ap.add_argument("--pf-epochs", type=int, default=0,
-                    help="pushforward fine-tuning epochs; 0 = none")
+                    help="pushforward 微调轮数；0 表示不做")
     ap.add_argument("--pf-k", type=int, default=6,
-                    help="pushforward unroll length (steps)")
+                    help="pushforward 展开步数")
     ap.add_argument("--pf-batch", dest="pf_batch", type=int, default=0,
-                    help="batch size for the pushforward phase; 0 = reuse --batch. "
-                         "**Must be reduced at 256^2**: PF keeps the whole K-step unrolled "
-                         "graph in VRAM; peak ~ 152 MB x batch x K. Measured: batch=8/K=6 "
-                         "needs 7309 MB, **beyond the 6.44 GB card, spilling into shared "
-                         "memory, 5x slower**; batch=4 needs only 3713 MB and runs 4.9x "
-                         "faster (probe_pf_vram.py)")
+                    help="pushforward 阶段的 batch；0 表示沿用 --batch。"
+                         "**256² 上必须调小**：PF 把 K 步展开的整张图留在显存里，"
+                         "峰值 ≈ 152 MB × batch × K。实测 batch=8/K=6 是 7309 MB，"
+                         "**超过本机 6.44 GB、溢出到共享内存，慢 5×**；"
+                         "batch=4 只要 3713 MB 且快 4.9×（probe_pf_vram.py）")
     ap.add_argument("--pf-ckpt", dest="pf_ckpt", action="store_true",
-                    help="use gradient checkpointing in the pushforward phase (activation "
-                         "recompute in exchange for memory). **Numerically bitwise "
-                         "equivalent to the original**, just ~20%% slower. "
-                         "batch=8/K=6: 7309 -> 5648 MB")
+                    help="pushforward 阶段用梯度检查点（激活重算换显存）。"
+                         "**数值上与原实现逐位等价**，只是多花约 20%% 时间。"
+                         "batch=8/K=6 时 7309→5648 MB")
     ap.add_argument("--pf-amp", dest="pf_amp", action="store_true",
-                    help="bf16 mixed precision in the pushforward phase. Saves memory and "
-                         "is faster, but introduces numerical noise -- **calibrate at small "
-                         "scale first**. Combined with --pf-ckpt: batch=8/K=6 -> 3506 MB / 949 ms")
+                    help="pushforward 阶段用 bf16 混合精度。省显存也更快，"
+                         "但会引入数值噪声——**先小规模对照再定**。"
+                         "与 --pf-ckpt 合用：batch=8/K=6 → 3506 MB / 949 ms")
     ap.add_argument("--pf-lr-scale", dest="pf_lr_scale", type=float, default=0.3,
-                    help="PF-phase learning rate = --lr x this factor. **Fine-tuning must "
-                         "not be too aggressive** -- the main training's cosine schedule has "
-                         "already decayed lr to 0; a large PF lr would wash out the converged "
-                         "weights (measured: at 0.3x the PF loss drops only 11%% in 12 epochs)")
+                    help="PF 阶段学习率 = --lr × 此系数。**微调不宜过大**——"
+                         "主训练结束时 cosine 已把 lr 退到 0，PF 若用大 lr 会把"
+                         "已收敛的权重冲掉（实测 0.3× 时 PF 损失 12 轮只降 11%%）")
     ap.add_argument("--pf-objective", dest="pf_objective",
                     choices=["mse", "stats"], default="mse",
-                    help="the PF optimization objective. mse = trajectory MSE (the original "
-                         "implementation: track the truth step by step); **stats = statistical "
-                         "objective** (require only that the time-averaged E(k)/Pi_Z(k) after "
-                         "free unrolling lands on the truth, **comparing no trajectories**). "
-                         "stats is the existence test for the decoupling hypothesis: the first "
-                         "three axes all watch instantaneous quantities; only it takes **the "
-                         "evaluation metric itself** as the training objective")
+                    help="PF 的优化目标。mse=轨迹 MSE（原实现，要求逐步贴住真值）；"
+                         "**stats=统计口径**（只要求自由展开后的时间平均 E(k)/Π_Z(k) "
+                         "落在真值上，**不比较轨迹**）。stats 是分离命题的存在性检验："
+                         "前三条轴都只盯瞬时量，只有它把**评测指标本身**当训练目标")
     ap.add_argument("--pf-w-flux", dest="pf_w_flux", type=float, default=1.0,
-                    help="weight of the Pi_Z(k) term in the stats objective. 0 = spectrum only (ablation)")
+                    help="stats 目标里 Π_Z(k) 项的权重。0 = 只优化能谱（做消融用）")
     ap.add_argument("--pf-w-mse", dest="pf_w_mse", type=float, default=0.0,
-                    help="weight of an added trajectory-MSE anchor in the stats objective "
-                         "(0 = pure statistical objective, the cleanest test; >0 = mixed, to "
-                         "see whether the anchor drags away the statistical gain)")
+                    help="stats 目标里额外加一个轨迹 MSE 锚的权重（0 = 纯统计目标，"
+                         "这是最干净的检验；>0 = 混合，用来看锚是否会拖走统计收益）")
     ap.add_argument("--pf-stat-band", dest="pf_stat_band", type=str, default="8,16",
-                    help="wavenumber band lo,hi for the stats objective. **Must match the "
-                         "eval_free evaluation band** (eval_free: lo=max(2*kf,2), "
-                         "hi=max(2*kf+1, min(0.8*k_nu, kmax))). "
-                         "R1(kf=4,knu=21) -> 8,16; R2(kf=5,knu=21) -> 10,16")
+                    help="stats 目标的波数带 lo,hi。**必须与 eval_free 的评测带一致**"
+                         "（eval_free: lo=max(2·kf,2)，hi=max(2·kf+1, min(0.8·k_ν, kmax))）。"
+                         "R1(kf=4,knu=21) -> 8,16；R2(kf=5,knu=21) -> 10,16")
     ap.add_argument("--pf-w-time", dest="pf_w_time", type=float, default=0.0,
-                    help="**temporal-dimension weight**: align the model's rho(d) to the "
-                         "truth's rho(d) (squared error). 0 = off (original behavior). This is "
-                         "the **only loss term that constrains 'how states connect'** -- all "
-                         "other terms (E(k)/Pi(k)/trajectory) look only at marginal statistics "
-                         "of visited states. Measured: without it, the statistical PF pushes "
-                         "the step size to 4-7x the truth and rho crosses zero around d~4. "
-                         "**The goal is to test whether the space-time trade-off can be broken.**")
+                    help="**时间维权重**：把模型的 ρ(Δ) 对齐真值的 ρ(Δ)（平方误差）。"
+                         "0 = 关（原行为）。这是**唯一约束『状态之间怎么连』的损失项**——"
+                         "其余各项（E(k)/Π(k)/轨迹）全都只看被访问状态的边缘统计。"
+                         "实测不加它时，统计 PF 的步长被顶到真值的 4–7 倍、ρ 在 Δ≈4 过零转负。"
+                         "**目的是检验『空间—时间取舍』能否被打破。**")
     ap.add_argument("--pf-rho-lag", dest="pf_rho_lag", type=int, default=6,
-                    help="maximum lag (frames) of rho(d). Capped by K; too large pushes up "
-                         "both VRAM and noise. **This is the key knob for stopping the "
-                         "'frozen basin'**: the truth's rho(8)=0.878 is too close to 1, at "
-                         "small lag 'the field does not move' is penalized only by "
-                         "(1-rho_truth)^2 ~ 0.007, which is not enough. To genuinely rule out "
-                         "freezing, extend the lag toward K.")
+                    help="ρ(Δ) 的最大滞后（帧）。上限受 K 限制；太大会把显存和噪声都推高。"
+                         "**这是拦住『冻结盆地』的关键旋钮**：真值 ρ(8)=0.878 太接近 1，"
+                         "lag 太小时『场不动』只被罚 (1−ρ_truth)² ≈ 0.007，拦不住。"
+                         "要真正排除冻结，应把 lag 拉到接近 K。")
     ap.add_argument("--pf-w-flat", dest="pf_w_flat", type=float, default=0.0,
-                    help="**intermittency (flatness) weight**: align the unrolled sequence's "
-                         "mean flatness to the truth's (`F = <(w-<w>)^4>/<(w-<w>)^2>^2`; truth "
-                         "7.80, Gaussian 3). **M1-M5 cannot see this dimension at all**; "
-                         "measured: the statistical objective drives it from 7.80 down to "
-                         "1.95-5.39. WARNING: **must be paired with --pf-w-time** -- the frozen "
-                         "field's flatness equals the truth frames' by construction, so this "
-                         "term alone cannot stop freezing.")
+                    help="**间歇性（平坦度）权重**：把展开序列的平均平坦度对齐真值"
+                         "（`F = ⟨(ω−⟨ω⟩)⁴⟩/⟨(ω−⟨ω⟩)²⟩²`；真值 7.80，高斯 3）。"
+                         "**M1–M5 全部看不见这一维**；实测统计口径会把它从 7.80 压到 1.95–5.39。"
+                         "⚠️ **必须与 --pf-w-time 配对使用**——冻结场的平坦度天然等于真值帧的，"
+                         "单加这一项拦不住冻结。")
     ap.add_argument("--pf-w-step", dest="pf_w_step", type=float, default=0.0,
-                    help="**first-order temporal statistic weight**: align the unrolled "
-                         "sequence's mean **adjacent-frame relative change** to the truth's "
-                         "(truth ~ 7.4%%). Complementary to --pf-w-time: rho(d) is a "
-                         "**normalized** quantity, and 'the field does not move' trivially "
-                         "satisfies rho=1; the step size is **unnormalized** -- freezing pushes "
-                         "it to 0, jitter pushes it to 4-7x. **This term is the only scalar "
-                         "that penalizes both 'not moving' and 'jittering'.** WARNING: it has "
-                         "its own 'small-amplitude random walk' degeneracy (right step size, "
-                         "direction memoryless) => **must be paired with --pf-w-time, never "
-                         "used alone**.")
-    ap.add_argument("--no-cache", action="store_true", help="disable the data cache")
+                    help="**一阶时间统计权重**：把展开序列的平均**相邻帧相对变化**对齐真值"
+                         "（真值 ≈ 7.4%%）。与 --pf-w-time 互补：ρ(Δ) 是**归一化**量，"
+                         "『场不动』天然满足 ρ=1；步长**未归一化**，冻结把它压到 0、抖动把它顶到 4–7 倍。"
+                         "**本项是唯一同时罚到『不动』与『乱抖』两个退化解的标量**。"
+                         "⚠️ 它自己有一个『小幅随机游走』的退化解（步长对、方向无记忆）"
+                         "⇒ **必须与 --pf-w-time 配对使用，不能单独用**。")
+    ap.add_argument("--no-cache", action="store_true", help="禁用数据缓存")
     ap.add_argument("--from-state", dest="from_state", type=str, default="",
-                    help="generate data from a reference state's stationary-state snapshot. "
-                         "**This is the correct procedure from M2 onward**; without it the "
-                         "data source falls back to decaying turbulence, which only validates "
-                         "the pipeline")
+                    help="从参考态的定常态快照生成数据。**这是 M2 起的正确做法**；"
+                         "不给则退回衰减湍流，只适合验证流水线，见 SPEC.md 第 0 节")
     ap.add_argument("--frame-stride", dest="frame_stride", type=int, default=20,
-                    help="solver steps between saved frames. R1's forcing-scale turnover "
-                         "time tau_f ~ 0.164; tau_f/8 corresponds to 20 steps (dt=0.001)")
+                    help="相邻保存帧之间的步数。R1 的强迫尺度翻转时间 τ_f≈0.164，"
+                         "τ_f/8 对应 20 步（dt=0.001）")
     ap.add_argument("--win-gap", dest="win_gap", type=int, default=2000,
-                    help="start-to-start spacing between windows (steps); must be strictly "
-                         "greater than (n_save-1)*frame-stride, otherwise training/test "
-                         "windows overlap, i.e. data leakage")
+                    help="相邻窗口起点间隔（步），必须严格大于 (n_save-1)*frame-stride，"
+                         "否则训练/测试窗口重叠即数据泄漏")
     ap.add_argument("--burn-in", dest="burn_in", type=int, default=10000,
-                    help="steps to discard before slicing, letting the snapshot's "
-                         "instantaneous offset relax back to the neighborhood of the "
-                         "statistical mean (R1's snapshot is ~7.9%% above the mean)")
+                    help="切片前先跑多少步弃置，让快照的瞬时偏移回到统计均值邻域"
+                         "（R1 快照比均值高约 7.9%%）")
     ap.add_argument("--data-ckpt-every", dest="data_ckpt_every", type=int, default=20000,
-                    help="solver checkpoint interval (steps) during data generation. Disabled with --no-cache")
+                    help="数据生成的求解器检查点间隔（步）。配合 --no-cache 关闭")
     ap.add_argument("--test-subset", dest="test_subset", type=str, default="",
-                    help="evaluate only on this subset of test windows (JSON with an "
-                         "'indices' field). For robustness checks: the reference state has a "
-                         "~1e5-step slow fluctuation, so the training and test segments are "
-                         "naturally on different phases; an energy-matched subset can verify "
-                         "that the ranking conclusions are not driven by phase imbalance")
-    # ---- Axis B: the training-objective axis (evidence source of the paper's main figure)
+                    help="只在这批测试窗上评测（JSON，含 indices 字段）。"
+                         "用于稳健性检验：参考态有相关时间 ~10 万步的慢涨落，"
+                         "训练段与测试段的均值天然不在同一相位，"
+                         "能量匹配子集可用来验证排序结论不是被相位失衡驱动的")
+    # ---- 轴 B：训练目标轴（论文主图的证据来源）
     ap.add_argument("--w-spectral", dest="w_spectral", type=float, default=0.0,
-                    help="spectral loss weight: additionally penalize the per-shell log E(k) "
-                         "deviation. **The core arm of Axis B** -- specialize in E(k), then "
-                         "see whether Pi(k) follows")
+                    help="谱损失权重：额外惩罚逐壳层 log E(k) 的偏差。"
+                         "**这是轴 B 的核心档**——专攻 E(k)，再看 Π(k) 会不会跟着对")
     ap.add_argument("--w-flux", dest="w_flux", type=float, default=0.0,
-                    help="flux loss weight: additionally penalize the Pi_Z(k) deviation "
-                         "(symmetric test: a model specializing in Pi(k) -- is its spectrum "
-                         "still correct?)")
+                    help="通量损失权重：额外惩罚 Π_Z(k) 的偏差（对称检验："
+                         "专攻 Π(k) 的模型，能谱是否还保持正确）")
     ap.add_argument("--loss-band", dest="loss_band", type=str, default="4,24",
-                    help="wavenumber band lo,hi for the spectral/flux losses")
+                    help="谱损失/通量损失作用的波数区间 lo,hi")
     ap.add_argument("--eval-mode", dest="eval_mode",
                     choices=["rollout", "onestep"], default="rollout",
-                    help="evaluation mode. rollout = autoregressive (default; mixes in "
-                         "compounding error); onestep = single-step (each step starts from "
-                         "the truth, measuring instantaneous fidelity). **Prefer onestep when "
-                         "adjudicating the decoupling hypothesis** -- it removes rollout "
-                         "divergence as a confound")
+                    help="评测方式。rollout=自回归推演（默认，会把复合误差混进来）；"
+                         "onestep=单步（每步都从真值出发，测瞬时保真度）。"
+                         "**判定分离命题时优先用 onestep** —— 它去掉推演发散这个混淆")
     ap.add_argument("--deterministic", dest="deterministic", action="store_true", default=True,
-                    help="enable cuDNN determinism (on by default; same-seed reproducibility)")
+                    help="开启 cuDNN 确定性（默认开；保证同 seed 可复现）")
     ap.add_argument("--no-deterministic", dest="deterministic", action="store_false",
-                    help="disable determinism (**only for reproducing pre-2026-10-06 arms**)")
+                    help="关闭确定性（**仅用于复现 2026-10-06 之前的旧臂**）")
     ap.add_argument("--seed", type=int, default=0,
-                    help="random seed (initialization + data order). Default 0. "
-                         "**Cross-seed error bars must use it** -- cross-window error bars "
-                         "are much smaller than cross-seed ones, and using the former to "
-                         "judge significance systematically overestimates it")
+                    help="随机种子（初始化 + 数据顺序）。默认 0。"
+                         "**跨种子误差棒必须用它** —— 跨窗误差棒比跨种子小得多，"
+                         "拿前者判模型间显著性会系统性高估")
     ap.add_argument("--init-from", dest="init_from", type=str, default="",
-                    help="load weights from a saved model.pt (fine-tune or continue on top "
-                         "of it). **With --epochs 0 the main training is skipped and only PF "
-                         "runs** -- trying PF hyperparameters then costs no 11-minute retrain, "
-                         "and all PF arms provably start from **the same converged model**")
+                    help="从已保存的 model.pt 载入权重（在它之上做 PF 微调或续训）。"
+                         "**配合 --epochs 0 可跳过主训练，只跑 PF** —— 这样试 PF 超参"
+                         "不必每次重训 11 分钟，且能保证各 PF 臂从**同一个已收敛模型**出发")
     ap.add_argument("--out", type=str, default="")
     a = ap.parse_args()
 
     dev = "cuda" if torch.cuda.is_available() else "cpu"
     if dev == "cpu":
-        print("warning: CUDA unavailable; training on CPU (50-100x slower).")
+        print("警告：CUDA 不可用，将用 CPU 训练（慢 50–100×）。")
     out_dir = a.out or os.path.join(HERE, "experiments",
                                     f"{time.strftime('%Y-%m-%d')}_train_N{a.N}")
     os.makedirs(os.path.join(out_dir, "figures"), exist_ok=True)
 
-    # If a snapshot is given, read the configuration from it first. Then the header below
-    # prints the real grid and parameters rather than the command-line defaults -- otherwise
-    # the first log line would show a misleading N.
+    # 若指定了快照，先从它读配置。这样下面的表头打印的就是真实的网格与参数，
+    # 而不是命令行默认值 —— 否则日志第一行会给出误导性的 N。
     _meta = None
     if a.from_state:
         with np.load(a.from_state, allow_pickle=True) as _z:
@@ -1185,7 +1069,7 @@ def main() -> int:
         a.dt = _meta["config"]["dt"]
 
     print("=" * 76)
-    print(f"minimal training loop  N={a.N}  nu={a.nu}  epochs={a.epochs}  device={dev}")
+    print(f"最小训练闭环  N={a.N}  nu={a.nu}  epochs={a.epochs}  device={dev}")
     print("=" * 76)
 
     cfg = SolverConfig(N=a.N, nu=a.nu, dt=a.dt)
@@ -1193,13 +1077,13 @@ def main() -> int:
     t0 = time.time()
 
     if a.from_state:
-        # ---- correct path: generate from the reference state's stationary-state snapshot
+        # ---- 正确路径：从参考态定常态快照生成
         cfg = SolverConfig(**_meta["config"])
         stride = a.frame_stride
         d_interval = stride * a.dt
         k_band = (2, max(3, a.N // 3))
-        print(f"data source: stationary-state snapshot (correct)  {a.n_train} train windows + {a.n_test} test windows, "
-              f"{a.n_save} frames each, stride {stride} steps, d={d_interval:g}")
+        print(f"数据源：定常态快照（正确）  训练 {a.n_train} 窗 + 测试 {a.n_test} 窗，"
+              f"每窗 {a.n_save} 帧，帧距 {stride} 步，Δ={d_interval:g}")
         wc = "" if a.no_cache else os.path.join(
             cache_dir,
             f"win_{os.path.basename(a.from_state).replace('.npz', '')}"
@@ -1210,13 +1094,12 @@ def main() -> int:
             a.frame_stride, a.win_gap, a.burn_in, wc, a.data_ckpt_every)
         t_tr = t_te = 0.0
     else:
-        # ---- legacy path: decaying turbulence. Kept so the pipeline can be exercised in
-        #      isolation (fast, cheap), but it is not this project's physics problem --
-        #      warn explicitly; never use it silently.
+        # ---- 旧路径：衰减湍流。保留是为了能单独验证流水线（快、便宜），
+        #      但它不是本项目的物理问题 —— 必须显式警告，不许静默使用。
         print("!" * 76)
-        print("warning: --from-state not given -- the data source is [decaying turbulence (no forcing)].")
-        print("      This only validates the pipeline, **it must not be used for any scientific")
-        print("      conclusion**: the cascade and spectral flux have a stable definition only in statistically stationary forced turbulence.")
+        print("警告：未指定 --from-state —— 数据源是【衰减湍流（无强迫）】。")
+        print("      这只适合验证流水线，**不可用于 M2 之后的科学结论**：")
+        print("      级联与谱通量只在统计定常的强迫湍流里有稳定定义。见 SPEC.md 第 0 节。")
         print("!" * 76)
         stride = max(1, a.train_steps // (a.n_save - 1))
         d_interval = stride * a.dt
@@ -1231,51 +1114,50 @@ def main() -> int:
                                   "train", tc)
         te, t_te = make_sequences(cfg, a.n_test, a.test_steps,
                                   a.test_steps // stride + 1, 9000, "test", te_c)
-    print(f"[1/4] data ready   generated {t_tr:.0f}s + {t_te:.0f}s   "
-          f"shape train {tr.shape} / test {te.shape}")
+    print(f"[1/4] 数据就绪   生成 {t_tr:.0f}s + {t_te:.0f}s   "
+          f"shape 训练 {tr.shape} / 测试 {te.shape}")
 
     scale = float(np.std(tr))
-    # Data stay in memory throughout (float32 numpy); **no materialized augmentation**, no
-    # wholesale move to the GPU. See gather_batch: at 256^2 that would need 17 GB.
+    # 数据全程留在内存（float32 numpy），**不预先把增广结果物化**、也不整体搬上 GPU。
+    # 见 gather_batch 的说明：256² 下那样做会需要 17 GB。
     n_pair = tr.shape[1] - 1
     n_sample = tr.shape[0] * n_pair
     pair_w = np.repeat(np.arange(tr.shape[0]), n_pair)
     pair_j = np.tile(np.arange(n_pair), tr.shape[0])
-    print(f"      {n_sample} training pairs (augmented on demand within the batch"
-          f"{', including rotation/mirror x8' if a.augment else ', no augmentation'}), scale={scale:.4f}")
+    print(f"      训练样本 {n_sample} 对（batch 内按需增广"
+          f"{'，含旋转/镜像 ×8' if a.augment else '，未开增广'}），scale={scale:.4f}")
 
-    # The seed must be configurable: cross-seed error bars are the core of the model-to-model
-    # comparison (does the gap survive a retraining?)
+    # 种子必须可配：跨种子误差棒是 L3 的核心（换一次训练，两个模型的差距还在吗）
     torch.manual_seed(a.seed)
-    # REPRODUCIBILITY (added 2026-10-06):
-    #   Previously only manual_seed was set, not cuDNN determinism => **same-seed reruns were
-    #   not reproducible**. Measured: two runs with the same config + same seed differed 4x in
-    #   M5 (5.4x vs 21.3x), while six different seeds spanned only 1.7x -- the difference comes
-    #   from cuDNN convolution backward non-determinism.
-    #   => determinism is on by default; --no-deterministic restores the old behavior
-    #   (WARNING: all legacy arms are non-deterministic; comparisons across that line must say so).
+    # 🔴 可复现性（2026-10-06 加入）：
+    #   此前只设了 manual_seed，未设 cuDNN 确定性 ⇒ **同 seed 重跑不可复现**。
+    #   实测：同 config + 同 seed 的两次运行，M5 相差 4 倍（5.4× vs 21.3×），
+    #   而 6 个不同 seed 的跨度只有 1.7 倍 —— 差异来自 cuDNN 卷积 backward 的非确定性。
+    #   ⇒ 默认开启确定性；用 --no-deterministic 可恢复旧行为（⚠️ 旧臂全部是非确定性的，与之比较须注明）。
     if getattr(a, "deterministic", True):
         torch.backends.cudnn.deterministic = True
         torch.backends.cudnn.benchmark = False
-        # TF32 (on by default on Ada/Ampere) routes matmul through a low-precision
-        # non-deterministic path => switch it off too. This improves both **reproducibility**
-        # and **numerical precision**, at the cost of slightly slower matmuls.
+        # TF32（Ada/Ampere 默认开）的 matmul 走的是低精度非确定路径 ⇒ 一并关掉。
+        # 这同时改善**可复现性**与**数值精度**，代价是 matmul 稍慢。
         torch.backends.cuda.matmul.allow_tf32 = False
         torch.backends.cudnn.allow_tf32 = False
         try:
             torch.use_deterministic_algorithms(True, warn_only=True)
         except Exception:
             pass
-        print("      [reproducibility] cuDNN determinism enabled (cudnn.deterministic=True . benchmark=False)")
+        print("      [可复现] cuDNN 确定性已开启（cudnn.deterministic=True · benchmark=False）")
     else:
-        print("      [reproducibility] WARNING: determinism disabled -- same-seed reruns are **not reproducible** (for legacy-arm reproduction only)")
-    model = FNO2d(modes=a.modes, width=a.width, n_layers=4).to(dev)
+        print("      [可复现] ⚠️ 确定性已关闭 —— 同 seed 重跑**不可复现**（仅用于复现旧臂）")
+    if getattr(a, "arch", "fno") == "cnn":
+        model = CNN2d(width=a.width, depth=6).to(dev)
+    else:
+        model = FNO2d(modes=a.modes, width=a.width, n_layers=4).to(dev)
     if a.init_from:
         _ck = torch.load(a.init_from, map_location=dev)
         _sd = _ck["model"] if isinstance(_ck, dict) and "model" in _ck else _ck
         model.load_state_dict(_sd)
-        print(f"      weights loaded <- {os.path.basename(a.init_from)}"
-              f"{' (main training skipped, PF only)' if a.epochs == 0 else ''}")
+        print(f"      权重载入 <- {os.path.basename(a.init_from)}"
+              f"{'（跳过主训练，只跑 PF）' if a.epochs == 0 else ''}")
     n_par = model.n_params()
     opt = torch.optim.Adam(model.parameters(), lr=a.lr)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=max(1, a.epochs))
@@ -1285,13 +1167,13 @@ def main() -> int:
     t0 = time.time()
     torch.cuda.reset_peak_memory_stats() if dev == "cuda" else None
 
-    # ---- Axis B: loss configuration
+    # ---- 轴 B：损失项配置
     lo_l, hi_l = (int(x) for x in a.loss_band.split(","))
     if a.w_spectral > 0 or a.w_flux > 0:
-        print(f"      loss terms (Axis B): L2 + {a.w_spectral:g}*logE(k) "
-              f"+ {a.w_flux:g}*Pi_Z(k), band k in [{lo_l},{hi_l}]")
+        print(f"      损失项（轴 B）：L2 + {a.w_spectral:g}·logE(k) "
+              f"+ {a.w_flux:g}·Π_Z(k)，作用波段 k∈[{lo_l},{hi_l}]")
     else:
-        print("      loss term: pure L2 (Axis B not enabled)")
+        print("      损失项：纯 L2（轴 B 未启用）")
 
     for ep in range(1, a.epochs + 1):
         order = rng.permutation(n_sample)
@@ -1326,26 +1208,24 @@ def main() -> int:
             if a.w_spectral > 0:
                 extra += f"  logE={acc_comp['spec'] / n_sample:.4f}"
             if a.w_flux > 0:
-                extra += f"  Pi_dev={acc_comp['flux'] / n_sample:.4f}"
+                extra += f"  Π_dev={acc_comp['flux'] / n_sample:.4f}"
             print(f"      epoch {ep:>3}/{a.epochs}  loss={tot / n_sample:.3e}"
                   f"  l2={acc_comp['l2'] / n_sample:.3e}{extra}"
                   f"  lr={sched.get_last_lr()[0]:.2e}  {time.time() - t0:.0f}s",
                   flush=True)
-    # ---- pushforward fine-tuning: directly optimize the K-step unrolled error
-    # The standard remedy for unstable long rollouts. Single-step training learns well but
-    # blows up on the first rollout precisely because the training objective and the
-    # deployment objective (autoregressive long rollout) disagree.
+    # ---- pushforward 微调：直接优化"展开 K 步"的误差
+    # 长推演不稳的标准解法。单步训练学得很好但一推就炸，
+    # 正是因为训练目标与部署目标（自回归长推演）不一致。
     if a.pf_epochs > 0:
         K = max(1, a.pf_k)
         nB, nT = tr.shape[0], tr.shape[1]
         if nT < K + 2:
-            print(f"      skipping pushforward: sequence length {nT} too short to unroll {K} steps")
+            print(f"      跳过 pushforward：序列长度 {nT} 不足以展开 {K} 步")
         else:
             model.train()
-            # ---- memory strategy: PF keeps the whole K-step unrolled graph; peak ~ 152 MB x batch x K.
-            #      At 256^2, batch=8/K=6 needs 7309 MB, beyond the 6.44 GB card -> spilling to
-            #      shared memory, 5x slower. Measured (probe_pf_vram.py): three independent
-            #      levers -- smaller batch, gradient checkpointing, bf16.
+            # ---- 显存策略：PF 把 K 步展开的整张图留在显存里，峰值 ≈ 152 MB×batch×K。
+            #      256² 下 batch=8/K=6 是 7309 MB，超出 6.44 GB 卡 → 溢出到共享内存、慢 5×。
+            #      实测（probe_pf_vram.py）三条独立杠杆：降 batch、梯度检查点、bf16。
             pfb = a.pf_batch if a.pf_batch > 0 else a.batch
             if a.pf_ckpt:
                 model.ckpt = True
@@ -1371,8 +1251,8 @@ def main() -> int:
                             f"_gap{a.win_gap}_bi{a.burn_in}.npz")
                     ref_rho = compute_ref_rho(tr, dev, scale, a.pf_rho_lag,
                                               cache=os.path.join(HERE, "data", _rk2))
-                    print(f"      [time] w_time={a.pf_w_time:g}  lag={a.pf_rho_lag}"
-                          f"  truth rho(d) = "
+                    print(f"      [时间维] w_time={a.pf_w_time:g}  lag={a.pf_rho_lag}"
+                          f"  真值 ρ(Δ) = "
                           + " ".join(f"{float(v):+.3f}" for v in ref_rho), flush=True)
                 ref_flat = None
                 if a.pf_w_flat > 0:
@@ -1381,8 +1261,8 @@ def main() -> int:
                             f"_gap{a.win_gap}_bi{a.burn_in}.npz")
                     ref_flat = compute_ref_flat(tr, dev, scale,
                                                 cache=os.path.join(HERE, "data", _rk3))
-                    print(f"      [intermittency] w_flat={a.pf_w_flat:g}  truth flatness = "
-                          f"{float(ref_flat):.3f} (Gaussian=3; M1-M5 cannot see this dimension)", flush=True)
+                    print(f"      [间歇性] w_flat={a.pf_w_flat:g}  真值平坦度 = "
+                          f"{float(ref_flat):.3f}（高斯=3；M1–M5 看不见这一维）", flush=True)
                 ref_step = None
                 if a.pf_w_step > 0:
                     _rk4 = (f"refstep_{os.path.basename(a.from_state).replace('.npz', '')}"
@@ -1390,23 +1270,23 @@ def main() -> int:
                             f"_gap{a.win_gap}_bi{a.burn_in}.npz")
                     ref_step = compute_ref_step(tr, dev, scale,
                                                 cache=os.path.join(HERE, "data", _rk4))
-                    print(f"      [step] w_step={a.pf_w_step:g}  truth adjacent-frame change = "
+                    print(f"      [步长] w_step={a.pf_w_step:g}  真值相邻帧变化 = "
                           f"{float(ref_step) * 100:.3f}%"
-                          f" (the unnormalized first-order temporal statistic; pairing with w_time is what plugs both degenerate exits)",
+                          f"（未归一化的一阶时间统计；与 w_time 配对才堵得住两个退化解）",
                           flush=True)
-                print(f"      [statistical PF] truth reference statistics computed from the **training data**"
-                      f" ({nB} windows of frame averages); loss band k in [{slo},{shi}]"
-                      f" (must match eval_free)  w_flux={a.pf_w_flux:g}"
+                print(f"      [统计 PF] 真值参考统计由**训练数据**算出"
+                      f"（{nB} 窗帧平均）；损失带 k∈[{slo},{shi}]"
+                      f"（须与 eval_free 一致）  w_flux={a.pf_w_flux:g}"
                       f"  w_mse={a.pf_w_mse:g}", flush=True)
                 e_phys = float(ref_spec[0, 1:].sum()) * scale ** 2
-                print(f"      reference-spectrum self-check: reconstructed total energy E={e_phys:.4f}"
-                      f" (R1 calibration value 1.1644)"
-                      f"{'  WARNING: out of range, the denominator is probably wrong' if not (0.5 < e_phys < 3.0) else ''}",
+                print(f"      参考谱自检：由参考谱反推总能量 E={e_phys:.4f}"
+                      f"（R1 标定值 1.1644）"
+                      f"{'  ⚠️ 越界，分母可能算错' if not (0.5 < e_phys < 3.0) else ''}",
                       flush=True)
-            print(f"      [pushforward] objective={a.pf_objective}  k={K}  batch={pfb}"
+            print(f"      [pushforward] 目标={a.pf_objective}  k={K}  batch={pfb}"
                   f"  lr={a.lr * a.pf_lr_scale:.2e}"
-                  f"{' (gradient checkpointing)' if a.pf_ckpt else ''}"
-                  f"{' (bf16)' if a.pf_amp else ''}  {nb} batches per epoch", flush=True)
+                  f"{' (梯度检查点)' if a.pf_ckpt else ''}"
+                  f"{' (bf16)' if a.pf_amp else ''}  每轮 {nb} 批", flush=True)
             for ep in range(1, a.pf_epochs + 1):
                 order = rng.permutation(nB)
                 acc = 0.0
@@ -1416,8 +1296,7 @@ def main() -> int:
                     tf = int(rng.integers(0, 8)) if a.augment else 0
                     wi = np.full(wsel.shape, t0i)
                     x0 = gather_batch(tr, wsel, wi, tf, dev, scale)
-                    # the same transform applies to x0 and all target frames, otherwise the
-                    # temporal labels are misaligned
+                    # 同一 transform 施加到 x0 与全部 target 帧，否则时序标签会错位
                     tg = torch.stack(
                         [gather_batch(tr, wsel, wi + 1 + k, tf, dev, scale)
                          for k in range(K)], dim=1)          # [b,K,1,N,N]
@@ -1442,9 +1321,9 @@ def main() -> int:
                     print(f"      [pushforward k={K}] epoch {ep:>3}/{a.pf_epochs}"
                           f"  loss={acc / nB:.3e}  {time.time() - tpf:.0f}s", flush=True)
             pf_peak = (torch.cuda.max_memory_allocated() / 1e6) if dev == "cuda" else 0.0
-            print(f"      pushforward done {time.time() - tpf:.0f}s (k={K})"
-                  f"  PF peak VRAM {pf_peak:.0f} MB"
-                  f"{'  WARNING: beyond the machine budget, spilled to shared memory' if pf_peak > 5300 else ''}",
+            print(f"      pushforward 完成 {time.time() - tpf:.0f}s（k={K}）"
+                  f"  PF 峰值显存 {pf_peak:.0f} MB"
+                  f"{'  ⚠️ 超出本机预算，已溢出到共享内存' if pf_peak > 5300 else ''}",
                   flush=True)
             if a.pf_ckpt:
                 model.ckpt = False
@@ -1452,19 +1331,19 @@ def main() -> int:
 
     train_s = time.time() - t0
     peak = (torch.cuda.max_memory_allocated() / 1e6) if dev == "cuda" else 0.0
-    print(f"[2/4] training done       {train_s:.0f}s   params {n_par:,}   peak VRAM {peak:.0f} MB")
+    print(f"[2/4] 训练完成       {train_s:.0f}s   参数 {n_par:,}   峰值显存 {peak:.0f} MB")
 
-    # ---- rollout and evaluation
+    # ---- 推演与评测
     n_roll = min(a.roll_steps, te.shape[1] - 1) if a.roll_steps > 0 else te.shape[1] - 1
     if a.eval_mode == "onestep":
-        # one-step mode predicts frames 1..n_roll -> the sequence length is n_roll, and the
-        # time axis must follow (rollout mode includes the initial frame, hence n_roll+1)
+        # 单步模式预测的是第 1..n_roll 帧 → 序列长度是 n_roll，时间轴必须跟着对齐
+        # （推演模式含初始帧，长度才是 n_roll+1）
         times = np.arange(1, n_roll + 1) * d_interval
     else:
         times = np.arange(n_roll + 1) * d_interval
     torch.save({"model": model.state_dict(), "config": vars(a), "scale": scale},
                os.path.join(out_dir, "model.pt"))
-    print(f"      model saved -> model.pt   rollout {n_roll} steps (t={times[-1]:.2f})")
+    print(f"      模型已保存 -> model.pt   推演 {n_roll} 步（t={times[-1]:.2f}）")
     ALL_MODES = ["none", "global_e", "global_z", "global_ez", "band_e"]
     if a.conserve.strip().lower() == "all":
         modes_to_run = list(ALL_MODES)
@@ -1472,31 +1351,30 @@ def main() -> int:
         modes_to_run = [m.strip() for m in a.conserve.split(",") if m.strip()]
         bad = [m for m in modes_to_run if m not in ALL_MODES]
         if bad:
-            raise SystemExit(f"unknown --conserve values {bad}; options {ALL_MODES}")
-    print(f"      {len(modes_to_run)} constraint modes: {', '.join(modes_to_run)}")
+            raise SystemExit(f"未知的 --conserve 取值 {bad}；可选 {ALL_MODES}")
+    print(f"      约束模式 {len(modes_to_run)} 档：{', '.join(modes_to_run)}")
     results = {}
-    # test-window indices: all by default; with --test-subset only the subset (robustness check)
+    # 测试窗索引：默认全部；给了 --test-subset 就只用子集（稳健性检验）
     if a.test_subset:
         with open(a.test_subset, encoding="utf-8") as fh:
             idx_test = np.asarray(json.load(fh)["indices"], dtype=int)
         idx_test = idx_test[(idx_test >= 0) & (idx_test < a.n_test)]
-        print(f"      test set limited to the energy-matched subset: {idx_test.size} / {a.n_test} windows"
-              f" (to check whether the ranking is driven by slow-fluctuation phase imbalance)")
+        print(f"      测试集限定为能量匹配子集：{idx_test.size} / {a.n_test} 个窗"
+              f"（用于检验排序是否被慢涨落的相位失衡驱动）")
     else:
         idx_test = np.arange(a.n_test)
     if a.eval_mode == "onestep":
-        print("      evaluation mode: **one-step** (each step starts from the truth) -- removes the autoregressive compounding-error confound")
+        print("      评测模式：**单步**（每步从真值出发）—— 去掉自回归复合误差这个混淆")
     for mode in modes_to_run:
         preds = []
         if a.eval_mode == "onestep":
-            # feed all adjacent frame pairs of each test window through the network at once.
-            # Then M4/M5 measure "instantaneous fidelity given the true state", not "can it
-            # roll 50 steps" -- the latter mixes in compounding error.
+            # 把每个测试窗的相邻帧对一次性喂进网络。
+            # 这样 M4/M5 衡量的是"给定真实状态时模型的瞬时保真度"，
+            # 而不是"它能不能连推 50 步"—— 后者把复合误差混了进来。
             for i in idx_test:
                 x0 = torch.from_numpy(te[i, :n_roll] / scale).to(dev).unsqueeze(1)
-                # no_grad must wrap the **call site**: with mode="none" apply_constraint
-                # returns its input unchanged, and if model(x0) built a graph the tensor
-                # would carry grad_fn all the way into numpy()
+                # no_grad 必须包在**调用处**：mode="none" 时 apply_constraint
+                # 原样返回输入，若 model(x0) 建了图，张量就会带着 grad_fn 一路传到 numpy()
                 with torch.no_grad():
                     y = apply_constraint(model(x0), x0, mode)
                 preds.append((y[:, 0] * scale).cpu().numpy())      # [n_roll, N, N]
@@ -1508,9 +1386,8 @@ def main() -> int:
                 preds.append((seq[0, :, 0] * scale).cpu().numpy())  # -> [T, N, N]
             gt = te[idx_test, :n_roll + 1].astype(np.float64)
         pred = np.stack(preds)                          # [n_eval, T, N, N]
-        # compute metrics per trajectory and take the median (a multi-trajectory
-        # distribution, not a single curve). Use pred.shape[0] rather than a.n_test --
-        # with --test-subset the two differ.
+        # 逐条轨迹算指标再取中位数（多轨迹分布，不报单条曲线）。
+        # 用 pred.shape[0] 而不是 a.n_test —— 用了 --test-subset 时两者不等。
         per = [M.evaluate_all(pred[i].astype(np.float64), gt[i], times, k_band)
                for i in range(pred.shape[0])]
         med = {
@@ -1526,11 +1403,11 @@ def main() -> int:
             "M2_rel_change_Z": float(np.median([p["M2_invariant_drift"]["truth"]["rel_change_Z"] for p in per])),
         }
         results[mode] = {"per_traj": per, "median": med, "truth": gt_med}
-        print(f"[3/4] rollout+eval {mode:>8s}  M1={med['M1_rel_l2_final']:.4f}  "
+        print(f"[3/4] 推演+评测 {mode:>8s}  M1={med['M1_rel_l2_final']:.4f}  "
               f"M4={med['M4_band_mean']:.4f}  M5={med['M5_rel_dev']:.4f}  "
-              f"dE={med['M2_rel_change_E']:+.4f} (truth {gt_med['M2_rel_change_E']:+.4f})")
+              f"ΔE={med['M2_rel_change_E']:+.4f} (真值 {gt_med['M2_rel_change_E']:+.4f})")
 
-    # ---- persist
+    # ---- 落盘
     slim = {m: {"median": r["median"], "truth": r["truth"]} for m, r in results.items()}
     with open(os.path.join(out_dir, "metrics.json"), "w", encoding="utf-8") as fh:
         json.dump({"config": vars(a), "n_params": n_par,
@@ -1539,39 +1416,36 @@ def main() -> int:
                    "data_s": {"train": t_tr, "test": t_te},
                    "results": slim}, fh, indent=2, ensure_ascii=False)
 
-    # ---- main comparison table: all constraint modes side by side. H1/H3 want this
-    #      ranking, not a single number.
+    # ---- 主对比表：所有约束模式并排。H1/H3 要的就是这张排序，不是单个数字。
     print("-" * 84)
-    print(f"{'metric':<22}" + "".join(f"{m:>13}" for m in modes_to_run))
-    rows = [("M1 final rel error", None, "M1_rel_l2_final"),
-            ("M2 E rel change", "M2_rel_change_E", "M2_rel_change_E"),
-            ("M2 Z rel change", "M2_rel_change_Z", "M2_rel_change_Z"),
-            ("M4 spectrum dev", None, "M4_band_mean"),
-            ("M5 flux dev", None, "M5_rel_dev")]
+    print(f"{'指标':<22}" + "".join(f"{m:>13}" for m in modes_to_run))
+    rows = [("M1 末端相对误差", None, "M1_rel_l2_final"),
+            ("M2 E 相对变化", "M2_rel_change_E", "M2_rel_change_E"),
+            ("M2 Z 相对变化", "M2_rel_change_Z", "M2_rel_change_Z"),
+            ("M4 能谱偏差", None, "M4_band_mean"),
+            ("M5 通量偏差", None, "M5_rel_dev")]
     for label, truth_key, key in rows:
         line = f"{label:<22}"
         if truth_key:
             tv = results[modes_to_run[0]]["truth"].get(truth_key)
-            line += f"{tv:>13.4g}" if isinstance(tv, float) else f"{'--':>13}"
+            line += f"{tv:>13.4g}" if isinstance(tv, float) else f"{'—':>13}"
         else:
-            line += f"{'--':>13}"
+            line += f"{'—':>13}"
         line += "".join(f"{results[m]['median'][key]:>13.4g}" for m in modes_to_run)
         print(line)
     print("-" * 84)
 
-    # ---- ranking-agreement test: the direct H1 / H3 criterion
-    # Core question: moving the constraint elsewhere, does the **ranking** of spectrum
-    # deviations agree with the **ranking** of flux deviations?
-    # If perfectly consistent (tau -> +1), then "E(k) good => Pi(k) good" and the
-    # decoupling hypothesis fails -- report the negative result honestly;
-    # if inconsistent or opposite-signed, it supports "state right does not equal process right".
+    # ---- 排序一致性检验：H1 / H3 的直接判据
+    # 核心问法：把约束挪到别处，能谱偏差的**排序**和通量偏差的**排序**一致吗？
+    # 若完全一致（τ→+1），说明"E(k) 好 ⇒ Π(k) 好"，分离命题不成立，应如实报负结果；
+    # 若不一致甚至反号，则支持"状态对不等于过程对"。
     if len(modes_to_run) >= 3:
         m4 = {m: results[m]["median"]["M4_band_mean"] for m in modes_to_run}
         m5 = {m: results[m]["median"]["M5_rel_dev"] for m in modes_to_run}
         r4 = sorted(modes_to_run, key=lambda m: m4[m])
         r5 = sorted(modes_to_run, key=lambda m: m5[m])
-        print(f"  E(k) deviation ranking (small->large): {' < '.join(r4)}")
-        print(f"  Pi(k) deviation ranking (small->large): {' < '.join(r5)}")
+        print(f"  E(k) 偏差排序（小→大）: {' < '.join(r4)}")
+        print(f"  Π(k) 偏差排序（小→大）: {' < '.join(r5)}")
         conc = disc = 0
         for i in range(len(modes_to_run)):
             for j in range(i + 1, len(modes_to_run)):
@@ -1583,30 +1457,29 @@ def main() -> int:
                     disc += 1
         n_pair = conc + disc
         tau = (conc - disc) / n_pair if n_pair else float("nan")
-        print(f"  Kendall tau (ranking agreement of the two deviations) = {tau:+.3f}"
-              f"   concordant {conc} / discordant {disc} ({n_pair} pairs)")
+        print(f"  Kendall τ（两种偏差的排序一致性）= {tau:+.3f}"
+              f"   一致 {conc} / 不一致 {disc}（共 {n_pair} 对）")
         if tau > 0.5:
-            print("  -> rankings agree strongly: **this run does NOT support the decoupling hypothesis**; report the negative result honestly.")
+            print("  → 排序高度一致：**本次运行不支持分离命题**，应如实报告负结果。")
         elif tau < 0:
-            print("  -> rankings disagree significantly: **supports the decoupling hypothesis** (E(k) good != Pi(k) good).")
+            print("  → 排序显著不一致：**支持分离命题**（E(k) 好 ≠ Π(k) 好）。")
         else:
-            print("  -> ranking correlation is weak: conclusion pending; more models or longer rollouts needed.")
+            print("  → 排序相关性弱：结论待定，需要更多模型或更长推演。")
     print("-" * 84)
-    # error growth over time: locating the divergence onset is far more useful than a single
-    # terminal number. The sequence length varies with the evaluation mode (rollout includes
-    # the initial frame: n_roll+1; one-step: n_roll), so the upper bound must come from the
-    # actual sequence, never hardcoded.
+    # 误差随时程的增长：定位发散起点比单一末端数字有用得多
+    # 序列长度随评测模式变化（推演含初始帧 n_roll+1；单步只有 n_roll），
+    # 所以上界必须从实际序列取，不能写死 n_roll
     L_ser = len(results[modes_to_run[0]]["per_traj"][0]["M1_short_horizon"]["rel_l2_series"])
     hs = sorted({h for h in (2, 5, 10, 20, 50, L_ser - 1) if 1 <= h <= L_ser - 1})
-    print("M1 relative error vs rollout steps (median):")
+    print("M1 相对误差随推演步数（中位数）：")
     for tag_mode in [m for m in modes_to_run]:
         series = np.array([r["M1_short_horizon"]["rel_l2_series"]
                            for r in results[tag_mode]["per_traj"]])
-        vals = "  ".join(f"{h}step:{np.median(series[:, h]):.3f}" for h in hs)
+        vals = "  ".join(f"{h}步:{np.median(series[:, h]):.3f}" for h in hs)
         print(f"  {tag_mode:<10s} {vals}")
-    print(f"  (reference: an all-zero prediction has M1 = 1.000; above 1 means worse than predicting the zero field)")
-    print(f"[4/4] artifacts -> {os.path.relpath(out_dir, HERE)}")
-    print(f"      total wall time {time.time() - t0 + train_s + t_tr + t_te:.0f}s")
+    print(f"  （参考：全零预测的 M1 = 1.000；超过 1 说明比预测零场还差）")
+    print(f"[4/4] 产物 -> {os.path.relpath(out_dir, HERE)}")
+    print(f"      总墙钟 {time.time() - t0 + train_s + t_tr + t_te:.0f}s")
     return 0
 
 

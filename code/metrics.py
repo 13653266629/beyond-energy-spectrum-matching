@@ -1,20 +1,20 @@
-"""The five evaluation metrics — the core measurement instruments of this study.
+"""CFS 项目的五个评测指标 —— 论文的核心测量仪器。
 
-Conventions
------------
-- Inputs are always real-space vorticity sequences with shape [T, N, N].
-- Every metric satisfies one identity: **truth as prediction => metric is exactly 0**.
-  The unit tests use only this property as the module's sole (but strongest)
-  correctness check.
-- Wavenumbers k are binned by integer radius (periodic domain [0, 2*pi)^2).
+统一约定
+--------
+- 输入一律是实空间涡量场序列，形状 [T, N, N]。
+- 所有指标都满足一条恒等性质：**真值当预测 ⇒ 指标恰为 0**。
+  `tests/test_metrics_identity.py` 只用这一条做单元测试，这是本模块唯一
+  但最强的正确性检查（M0.5 第 2 步）。
+- 波数 k 按整数半径分箱（周期域 [0, 2π)²）。
 
-The five metrics
-----------------
-M1 short-horizon relative error   rel_l2_series
-M2 invariant drift rate           invariant_series / invariant_drift
-M3 drift spectrum D(k)            drift_spectrum       <- instrument developed for this study
-M4 spectrum deviation             spectrum_deviation
-M5 spectral-flux deviation        flux_deviation       <- the main battleground of the decoupling hypothesis
+五个指标（对应 M0 方案第 3.2 节）
+--------------------------------
+M1 短期相对误差   rel_l2_series
+M2 不变量漂移率   invariant_series / invariant_drift
+M3 漂移谱 D(k)    drift_spectrum       ← 本项目独创仪器（SQ1 的全部答案）
+M4 能谱偏差       spectrum_deviation
+M5 谱通量偏差     flux_deviation       ← 分离假说的主战场（SQ2/SQ3）
 """
 
 from __future__ import annotations
@@ -27,11 +27,10 @@ _EPS = 1e-30
 _SIM_CACHE: dict[int, SpectralNS2D] = {}
 
 
-# ------------------------------------------------------------------ internals
+# ------------------------------------------------------------------ 内部
 
 def _sim(N: int) -> SpectralNS2D:
-    """Reuse the solver's spectral operators so that FFT/dealiasing logic is not
-    re-implemented inside the metrics."""
+    """复用求解器的谱算符，避免在指标里重复实现 FFT/去混叠逻辑。"""
     if N not in _SIM_CACHE:
         _SIM_CACHE[N] = SpectralNS2D(SolverConfig(N=N))
     return _SIM_CACHE[N]
@@ -39,7 +38,7 @@ def _sim(N: int) -> SpectralNS2D:
 
 def _put(sim: SpectralNS2D, field: np.ndarray) -> None:
     w = np.fft.fft2(np.asarray(field, dtype=np.float64))
-    w[0, 0] = 0.0                     # same convention as the solver: zero mode excluded
+    w[0, 0] = 0.0                     # 与求解器一致：零模不参与
     sim.omega_hat = w.astype(np.complex128)
 
 
@@ -62,13 +61,11 @@ def _invariants(field: np.ndarray) -> tuple[float, float]:
 
 
 def _log_dev(a: np.ndarray, b: np.ndarray) -> np.ndarray:
-    """Log deviation |ln a - ln b|; nan when either side is non-positive
-    (that shell is not comparable).
+    """对数偏差 |ln a - ln b|；任一方非正时返回 nan（该壳层不可比）。
 
-    The caller averages over valid shells in a nan-aware way. "Both sides
-    non-positive" is also recorded as nan: semantically there is no comparable
-    information, and forcing in a 0 or a large number would poison the aggregate.
-    In the identity case a == b every positive shell yields exactly 0.
+    调用方按有效壳层做 nan 感知的平均。"两侧都非正"同样记 nan：
+    语义上确实没有可比信息，硬塞一个 0 或一个大数都会污染聚合值。
+    恒等情形 a == b 时，所有正壳层给出精确的 0。
     """
     la = np.where(a > 0, np.log(np.maximum(a, _EPS)), np.nan)
     lb = np.where(b > 0, np.log(np.maximum(b, _EPS)), np.nan)
@@ -76,15 +73,12 @@ def _log_dev(a: np.ndarray, b: np.ndarray) -> np.ndarray:
 
 
 def _valid_shells(*specs: np.ndarray, rel: float = 1e-8) -> np.ndarray:
-    """Mark the shells where "energy is still meaningful".
+    """标出"能量还有意义"的壳层。
 
-    Spectral comparisons need a dynamic-range floor: only shells above
-    ~1e-8 times the peak carry numerical meaning; otherwise the reference sits
-    at machine-noise level and the ratio produces spurious deviations of order
-    1e2. The reference used here is the per-shell maximum across all spectra
-    under comparison — if **either side** has discernible energy in a shell,
-    that shell must take part (a model that puts no energy somewhere must be
-    penalized for it).
+    谱比较必须设动态范围下限：高于 ~1e-8 倍峰值以上的壳层才有数值意义，
+    否则真值已在机器噪声水平，比值会给出 1e2 量级的假偏差。
+    参考量取参与比较的各谱的逐壳层最大值——只要**任一方**在该壳层有
+    可辨能量，这个壳层就要参与比较（模型在某处完全不給能量必须被罚）。
     """
     if not specs:
         return np.zeros(0, dtype=bool)
@@ -96,7 +90,7 @@ def _valid_shells(*specs: np.ndarray, rel: float = 1e-8) -> np.ndarray:
 
 
 def _log_slope(t: np.ndarray, y: np.ndarray) -> tuple[float, float]:
-    """Least squares against ln y; returns (slope, R^2). Points with y <= 0 are dropped."""
+    """对 ln y 做最小二乘，返回 (斜率, R²)。y <= 0 的点被剔除。"""
     ok = y > 0
     if ok.sum() < 3:
         return float("nan"), float("nan")
@@ -109,20 +103,20 @@ def _log_slope(t: np.ndarray, y: np.ndarray) -> tuple[float, float]:
     return float(sol[0]), (1.0 - ss_res / ss_tot if ss_tot > 0 else float("nan"))
 
 
-# ------------------------------------------------------- M1 short-horizon relative error
+# ------------------------------------------------------- M1 短期相对误差
 
 def rel_l2_series(pred: np.ndarray, truth: np.ndarray) -> np.ndarray:
-    """Per-frame relative L2 error ||pred - truth|| / ||truth||; returns [T]."""
+    """逐帧相对 L2 误差 ||pred - truth|| / ||truth||，返回 [T]。"""
     T = pred.shape[0]
     p = np.asarray(pred, dtype=np.float64).reshape(T, -1)
     g = np.asarray(truth, dtype=np.float64).reshape(T, -1)
     return np.linalg.norm(p - g, axis=1) / np.maximum(np.linalg.norm(g, axis=1), _EPS)
 
 
-# ------------------------------------------------------- M2 invariant drift rate
+# ------------------------------------------------------- M2 不变量漂移率
 
 def invariant_series(seq: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """E(t) and Z(t) over the whole sequence."""
+    """整条序列的 E(t) 与 Z(t)。"""
     E = np.empty(len(seq))
     Z = np.empty(len(seq))
     for i, f in enumerate(seq):
@@ -131,7 +125,7 @@ def invariant_series(seq: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
 
 def invariant_drift(times: np.ndarray, E: np.ndarray, Z: np.ndarray) -> dict:
-    """Invariant drift rates: d lnE/dt, d lnZ/dt, plus in-window relative changes."""
+    """不变量漂移率：d lnE/dt、d lnZ/dt，以及窗口内相对变化量。"""
     sE, rE = _log_slope(np.asarray(times), np.asarray(E))
     sZ, rZ = _log_slope(np.asarray(times), np.asarray(Z))
     return {
@@ -141,21 +135,17 @@ def invariant_drift(times: np.ndarray, E: np.ndarray, Z: np.ndarray) -> dict:
     }
 
 
-# ------------------------------------------------------------ M3 drift spectrum
+# ------------------------------------------------------------ M3 漂移谱
 
 def drift_spectrum(pred_seq: np.ndarray, truth_seq: np.ndarray,
                    floor_rel: float = 1e-8) -> tuple[np.ndarray, np.ndarray]:
-    """D(k) = mean_t | ln E_pred(k,t) - ln E_gt(k,t) |; returns (ks, D).
+    """D(k) = mean_t | ln E_pred(k,t) - ln E_gt(k,t) |，返回 (ks, D)。
 
-    This is the instrument developed for this study: it localizes a failure
-    of the form "the invariant is conserved but the physics is wrong" to the
-    specific scale bands where it occurs. k starts at 1 (the zero mode is
-    meaningless).
+    这是本项目独创的仪器：把"守恒量守住了但物理错了"这类失败，
+    按波数定位到具体的尺度区间。k 从 1 开始（零模无意义）。
 
-    Dynamic range: statistics are accumulated only on shells where at least
-    one of E_gt / E_pred exceeds floor_rel x peak (decided per frame).
-    Otherwise, when the reference drops to machine-noise level, the result
-    contains spurious huge deviations.
+    动态范围：只在 E_gt 或 E_pred 至少一方高于 floor_rel × 峰值 的壳层上
+    统计（逐帧判定）。否则真值落到机器噪声水平时会给出虚假的巨大偏差。
     """
     ks = None
     dsum: np.ndarray | None = None
@@ -179,15 +169,14 @@ def drift_spectrum(pred_seq: np.ndarray, truth_seq: np.ndarray,
     return ks[1:], D
 
 
-# ------------------------------------------------------------ M4 spectrum deviation
+# ------------------------------------------------------------ M4 能谱偏差
 
 def spectrum_deviation(pred_seq: np.ndarray, truth_seq: np.ndarray,
                        k_band: tuple[int, int] | None = None,
                        floor_rel: float = 1e-8) -> dict:
-    """Log deviation of the time-averaged spectrum E(k).
+    """时间平均能谱 E(k) 的对数偏差。
 
-    Average over time *first*, then compare (a single-frame spectrum is too
-    noisy for a meaningful comparison), with a dynamic-range floor applied.
+    先对时间取平均再比较（单帧谱太噪，比对单帧没有意义），并设动态范围下限。
     """
     Ep, Eg, n = None, None, 0
     ks = None
@@ -212,21 +201,18 @@ def spectrum_deviation(pred_seq: np.ndarray, truth_seq: np.ndarray,
             "band_mean": band_mean}
 
 
-# ------------------------------------------------------------ M5 spectral-flux deviation
+# ------------------------------------------------------------ M5 谱通量偏差
 
 def flux_deviation(pred_seq: np.ndarray, truth_seq: np.ndarray,
                    k_band: tuple[int, int] | None = None) -> dict:
-    """Comparison and deviation of the time-averaged enstrophy flux Pi_Z(k).
+    """时间平均拟涡能谱通量 Π_Z(k) 的对比与偏差。
 
-    A single-frame flux is extremely noisy; time averaging is mandatory. This
-    is the function behind the paper's main-figure panels (wavenumber on the
-    x-axis, flux on the y-axis, one line for the reference and one for the model).
+    单帧通量极噪，必须做时间平均；这是论文主图（"横轴波数、纵轴通量，
+    真值一条线、模型一条线"）的原始函数。
 
-    The deviation is normalized by the **RMS of the reference flux**, not by
-    sum |Pi_Z|: the flux has positive and negative parts that cancel along k,
-    and using a sum of absolute values as the denominator yields spurious
-    deviations of order 1e12 when numerator and denominator both tend to zero
-    (a trap first exposed by the unit test).
+    偏差归一化用**真值通量的 RMS**而不是 Σ|Π_Z|：
+    通量沿波数有正负抵消，用绝对值之和作分母会在分子分母同时趋零时
+    给出 1e12 量级的假偏差（这个坑正是单元测试第一次跑出来时发现的）。
     """
     Pz, Tz, n = None, None, 0
     ks = None
@@ -249,11 +235,11 @@ def flux_deviation(pred_seq: np.ndarray, truth_seq: np.ndarray,
     return {"ks": ks, "PiZ_pred": Pz, "PiZ_gt": Tz, "rel_dev": rel_dev}
 
 
-# ---------------------------------------------------------------- aggregate
+# ---------------------------------------------------------------- 汇总
 
 def evaluate_all(pred_seq: np.ndarray, truth_seq: np.ndarray, times: np.ndarray,
                  k_band: tuple[int, int] | None = None) -> dict:
-    """Compute all five metrics at once; returns a dict ready for json.dump."""
+    """一次性算出五个指标，返回可直接 json.dump 的 dict。"""
     times = np.asarray(times, dtype=np.float64)
     E_p, Z_p = invariant_series(pred_seq)
     E_g, Z_g = invariant_series(truth_seq)

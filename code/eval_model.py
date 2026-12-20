@@ -1,18 +1,15 @@
 # -*- coding: utf-8 -*-
-"""Evaluate only, never retrain: load a saved model.pt and recompute metrics on a
-specified test set.
+"""只评测、不重训：加载已保存的 model.pt，在指定的测试集上重算指标。
 
-Why this exists:
-  (1) Axis-B conclusions could be contaminated by the train/test energy offset
-      (14.7%) — the M4/M5 "floor" might not be a model-capability limit but a
-      distribution shift. Re-evaluating on a different test subset decides this.
-  (2) Retraining a model takes ~13 minutes; re-evaluating takes tens of seconds.
-      When debugging a confound, that difference matters.
+为什么需要它：
+  ① 轴 B 的结论可能被**训练/测试段的能量偏移（14.7%）**污染 ——
+     M4/M5 的"地板"也许不是模型能力，而是分布偏移。换测试子集重评就能判。
+  ② 重训一个模型要 13 分钟；重评只要几十秒。判混淆问题时，这个差别很关键。
 
-Usage:
+用法：
   python eval_model.py --model experiments/_axb_spec_3/model.pt
-  python eval_model.py --model experiments/_axb_spec_3/model.pt \\
-      --test-subset data/test_subset_matched.json --tag matched-subset
+  python eval_model.py --model experiments/_axb_spec_3/model.pt \
+      --test-subset data/test_subset_matched.json --tag "匹配子集"
 """
 import argparse
 import os
@@ -43,18 +40,18 @@ def main() -> int:
     cfg, scale = ck["config"], ck["scale"]
     dev = "cuda" if torch.cuda.is_available() else "cpu"
 
-    # ---- data: rebuild the cache key from the config, read-only (never regenerate)
+    # ---- 数据：按 config 里的参数重建缓存键，只读缓存，不重新生成
     cache_dir = os.path.join(HERE, "data")
     if cfg.get("from_state"):
         key = (f"win_{os.path.basename(cfg['from_state']).replace('.npz', '')}"
                f"_ntr{cfg['n_train']}_nte{cfg['n_test']}_sv{cfg['n_save']}"
                f"_fs{cfg['frame_stride']}_gap{cfg['win_gap']}_bi{cfg['burn_in']}.npz")
     else:
-        print("only datasets generated with --from-state are supported")
+        print("只支持 --from-state 生成的数据集")
         return 1
     path = os.path.join(cache_dir, key)
     if not os.path.exists(path):
-        print(f"cache not found: {path}")
+        print(f"缓存不存在：{path}")
         return 1
     d = np.load(path)
     te = d["te"]
@@ -66,10 +63,10 @@ def main() -> int:
         with open(a.test_subset, encoding="utf-8") as fh:
             idx = np.asarray(json.load(fh)["indices"], dtype=int)
         idx = idx[(idx >= 0) & (idx < te.shape[0])]
-        tag = a.tag or "matched-subset"
+        tag = a.tag or "匹配子集"
     else:
         idx = np.arange(te.shape[0])
-        tag = a.tag or "full-test-set"
+        tag = a.tag or "全测试集"
 
     model = FNO2d(modes=cfg["modes"], width=cfg["width"], n_layers=4).to(dev)
     model.load_state_dict(ck["model"])
@@ -93,13 +90,12 @@ def main() -> int:
     m4_arr = np.array([p["M4_spectrum_deviation"]["band_mean"] for p in per])
     m5_arr = np.array([p["M5_flux_deviation"]["rel_dev"] for p in per])
     m4, m5 = float(np.median(m4_arr)), float(np.median(m5_arr))
-    # Cross-window quantiles: this is **sample uncertainty** (spread of the same model
-    # across different test windows), not **seed uncertainty** (spread from retraining
-    # with different random seeds). Both are needed; never conflate them.
+    # 跨窗分位数：这是**样本不确定度**（同一模型在不同测试窗上的离散），
+    # 不是**种子不确定度**（换随机种子重训的离散）。两者都要，但别混淆。
     q4 = np.percentile(m4_arr, [25, 75])
     q5 = np.percentile(m5_arr, [25, 75])
     print(f"{os.path.basename(os.path.dirname(a.model)):<20}"
-          f"  {tag:<14}  conserve={a.conserve:<8}"
+          f"  {tag:<10}  conserve={a.conserve:<8}"
           f"  n={len(idx):>3}  M1={m1:.4f}  "
           f"M4={m4:.4f} [{q4[0]:.4f},{q4[1]:.4f}]  "
           f"M5={m5:.4f} [{q5[0]:.4f},{q5[1]:.4f}]"

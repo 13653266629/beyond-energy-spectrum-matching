@@ -1,34 +1,25 @@
-"""Temporal diagnostic: decorrelation speed of free rollouts vs the truth.
+"""时间维诊断：自由推演的**去相关速度** vs 真值。
 
-Why this must be done
----------------------
-M1-M5 are all **instantaneous spatial quantities** (spectrum, flux, L2); **none
-of them measures temporal correlation**. The statistical-objective pushforward
-constrains only the marginal statistics of the visited states and says nothing
-about how states connect over time. So there exists a degenerate solution
-invisible to the metrics: **stepping too far at each step** — the landing points
-are still statistically typical, but the temporal structure is already wrong.
+为什么必须做
+------------
+M1–M5 全是**瞬时空间量**（能谱、通量、L2），**没有一个测时间相关性**。
+统计口径 PF 只约束"访问到的状态的边缘统计"，对"状态之间怎么连"完全不管。
+于是存在一类指标看不见的退化解：**每步跨得太大**——落点仍是统计典型态，但时间结构已经错。
 
-`diag_free_activity.py` had already flagged the symptom: two statistical-objective
-arms show step_rel = 0.22/0.30 while the baseline and trajectory pushforward show
-only 0.034/0.025 (the truth's one frame stride = 0.055).
-**Being over-active is not by itself wrong** — the difference must land on the
-temporal correlation function to count. That is what this script measures.
+`diag_free_activity.py` 已经看到苗头：统计口径的两个臂 step_rel = 0.22/0.30，
+而基准与轨迹 PF 只有 0.034/0.025（真值一个帧距 = 0.055）。
+**过活跃本身不等于错**——它与真值的差要落到时间相关函数上才算数。本脚本测的就是它。
 
-What is measured
-----------------
-Temporal autocorrelation of the field (inner product over space, averaged over
-time / windows):
-    rho(d) = < f_t . f_{t+d} > / ( ||f_t|| . ||f_{t+d}|| )   (>0.5 = still correlated)
-One model step = one frame stride (frame_stride = 20 solver steps), **the same
-physical time as the truth's adjacent frames**, so the two are directly comparable.
+测什么
+------
+场的时间自相关（对空间做内积、再对时间/窗口取平均）：
+    ρ(Δ) = ⟨ f_t · f_{t+Δ} ⟩ / ( ‖f_t‖ · ‖f_{t+Δ}‖ )   （>0.5 视为仍相关）
+模型的一步 = 一个帧距（frame_stride=20 步），**与真值的相邻帧同物理时间**，可直接比。
 
-Reading
--------
-- If the model's rho(d) falls **much faster** than the truth's -> temporal
-  structure is wrong ("space right, time wrong": must go into the limitations);
-- If it is on the same order as the truth -> the over-activity is just a large
-  step size, temporal statistics are still fine, and the issue is downgraded.
+判读
+----
+- 若模型的 ρ(Δ) 掉得比真值**快得多** → 时间结构错（"空间对、时间错"），必须写进限制；
+- 若与真值同量级 → 过活跃只是步长大，时间统计仍对，问题降级。
 """
 
 from __future__ import annotations
@@ -49,17 +40,14 @@ DEV = "cuda" if torch.cuda.is_available() else "cpu"
 
 
 def _rho(windows: list[list[torch.Tensor]], max_lag: int) -> list[float]:
-    """windows: **one frame list per window**; returns rho(d) for d = 0..max_lag.
+    """windows: **每个窗口一个帧列表**；返回 ρ(Δ) for Δ=0..max_lag。
 
-    **Windows must be processed separately and must never be concatenated.**
-    The first version concatenated everything into one long list, which mixed
-    cross-window "fake pairs" into the statistics — the share grows with d
-    (~12% at d=8 with 51 frames/window), systematically pulling rho down.
-    What is worse, the bias is **asymmetric between truth and model**: the truth
-    has 51 frames per window while the model has 150, so the truth is suppressed
-    more -> the model's temporal fidelity would be **overestimated**.
-    (The estimator uses a ratio of sums, not a mean of ratios, consistent with
-    compute_ref_rho / rollout_rho in train.py.)
+    ⚠️ **必须按窗口分开算，绝不能把窗口首尾相接。**
+    第一版就是接成一个长列表的，后果是跨窗口的"假配对"混进统计——
+    Δ 越大占比越高（51 帧/窗时 Δ=8 就有约 12%），把 ρ 系统性拉低。
+    更阴的是这个偏差**对真值和模型不对称**：真值每窗 51 帧、模型每窗 150 帧，
+    于是真值被压低得更多 → 会**高估模型的时间保真度**。
+    （估计量用"比之和"而非"比的平均"，与 train.py 的 compute_ref_rho / rollout_rho 一致。）
     """
     out = []
     for d in range(max_lag + 1):
@@ -98,23 +86,22 @@ def main() -> int:
     scale = float(ck0["scale"])
 
     print("=" * 92)
-    print("Temporal diagnostic: decorrelation speed of free rollouts (one model step = one frame stride = 20 solver steps)")
+    print("时间维诊断：自由推演的去相关速度（模型一步 = 一个帧距 = 20 求解器步）")
     print("=" * 92)
-    print(f"{'model':<26}{'mean|f|':>10}{'std(f)':>10}   rho(d) for d=0.." + str(a.max_lag))
+    print(f"{'模型':<26}{'mean|f|':>10}{'std(f)':>10}   ρ(Δ) for Δ=0.." + str(a.max_lag))
     print("-" * 92)
 
-    # ---- truth: computed directly on the cached frames (frame stride = 20 steps,
-    # ---- the same physical time as one model step)
+    # ---- 真值：直接对缓存帧算（帧距 = 20 步，与模型一步同物理时间）
     tr_win = []
     for i in range(min(a.windows, te.shape[0])):
         x = torch.from_numpy(te[i] / scale).to(DEV).unsqueeze(1)   # [T,1,N,N]
         tr_win.append([x[t:t + 1] for t in range(min(a.free_steps, x.shape[0]))])
     allx = torch.cat([f for w in tr_win for f in w])
     r = _rho(tr_win, a.max_lag)
-    print(f"{'[truth . adjacent frames]':<26}{float(allx.abs().mean()):>10.4f}{float(allx.std()):>10.4f}   "
+    print(f"{'[真值 · 相邻帧]':<26}{float(allx.abs().mean()):>10.4f}{float(allx.std()):>10.4f}   "
           + "  ".join(f"{v:+.3f}" for v in r))
 
-    # ---- models
+    # ---- 模型
     for arm in a.arms:
         ck = torch.load(os.path.join(HERE, "experiments", arm, "model.pt"),
                         map_location=DEV, weights_only=False)
@@ -137,10 +124,10 @@ def main() -> int:
                     seq.append(f)
             if blew or len(seq) < 4:
                 continue
-            # drop the first 1/4 to avoid the initial transient
+            # 丢掉前 1/4，避免初始瞬态
             m_win.append(seq[len(seq) // 4:])
         if sum(len(w) for w in m_win) < a.max_lag + 2:
-            print(f"{arm:<26}{'--':>10}{'--':>10}   all diverged / insufficient samples")
+            print(f"{arm:<26}{'—':>10}{'—':>10}   全部发散/样本不足")
             continue
         allf = torch.cat([f for w in m_win for f in w])
         r = _rho(m_win, a.max_lag)
@@ -148,9 +135,9 @@ def main() -> int:
               + "  ".join(f"{v:+.3f}" for v in r))
 
     print("-" * 92)
-    print("Reading: the lag d at which rho(d) falls from 1 to 0.5 is the decorrelation time.")
-    print("      If the model falls clearly faster than the truth -> 'space right, time wrong'; must go into limitations.")
-    print(f"      Note: max_lag={a.max_lag} covers only {a.max_lag * 20} steps; the truth's slow fluctuations are on the order of 1e5 steps and are invisible to this script.")
+    print("判读：ρ(Δ) 从 1 掉到 0.5 所需的 Δ 就是**去相关时间**。")
+    print("      模型若明显比真值掉得快 → 「空间对、时间错」，必须写进限制。")
+    print(f"      注意 max_lag={a.max_lag} 只覆盖 {a.max_lag * 20} 步；真值慢涨落是 10 万步量级，本脚本看不到它。")
     return 0
 
 

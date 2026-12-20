@@ -1,31 +1,27 @@
-"""Zero-cost probe: one model step equals how many truth frames?
+"""零成本探针：模型的一步，等效于真值走几帧？
 
-Hypothesis (to be tested)
--------------------------
-The statistical-objective pushforward learns "fast churning with the total energy
-roughly constant" — the optimizer picks the cheapest way to get there: **taking a
-large step across time**. If so, the model's time scale should be **uniformly
-compressed**: one model step ~ k truth frames (k > 1).
+假设（待验）
+------------
+统计口径的 PF 学到的是「快速搅动 + 总能量几乎不动」——优化器选了最省事的达成方式：**跨大一步**。
+若成立，则模型的时间尺度应当**整体被压缩**：模型走 1 步 ≈ 真值走 k 步（k>1）。
 
-How to test it at zero cost
----------------------------
-No training, no solver runs. **Read the truth data only** and compute two curves:
+怎么零成本验证
+--------------
+不改任何训练、不跑求解器。**只读真值数据**，算两条曲线：
 
-  (1) step-size curve  S(d) = mean|f_{t+d} - f_t| / mean|f_t|   (d = 1..8 frames)
-  (2) temporal autocorrelation rho(d)                           (d = 1..16 frames, per window)
+  ① 步长曲线  S(Δ) = mean|f_{t+Δ} − f_t| / mean|f_t|   （Δ = 1..8 帧）
+  ② 时间自相关 rho(Δ)                                   （Δ = 1..16 帧，按窗口分组）
 
-Then "back-search" the model's two readings (step / truth-step, and rho(8)) onto
-the truth's d-axis:
+然后把模型的两个读数（步长÷真值、rho(8)）"反查"到真值的 Δ 轴上：
 
-  . model step is 4.4x the truth (d=1) -> at what d does the truth reach the same step?
-  . model rho(8) = -0.23               -> at what d does the truth fall to -0.23?
+  · 模型步长 4.4x 真值（Δ=1）→ 真值要到 Δ = ? 才有同样的步长？
+  · 模型 rho(8) = −0.23      → 真值要到 Δ = ? 才掉到 −0.23？
 
-**If both estimates give the same k, the "model runs k times too fast" explanation
-is supported by two independent lines of evidence.** If the two k values differ
-widely, it is not simple fast-forwarding and another mechanism must be sought.
+**两个估计若给出同一个 k，则"模型跑快 k 倍"这个解释就同时被两条独立证据支持。**
+若两者给出的 k 差很远，说明不是单纯的"跑快"，需要另找机制。
 
-Usage
------
+用法
+----
   python probe_timescale.py --arms _pfs_wf0.3 _pfs_T2 _axb_spec_0
 """
 
@@ -54,7 +50,7 @@ def load_scale(arm: str) -> float:
 
 
 def step_curve(te: np.ndarray, scale: float, max_lag: int) -> dict:
-    """Truth step-size curve: S(d) = mean|f_{t+d}-f_t| / mean|f_t|, averaged over (window, t)."""
+    """真值步长曲线：S(Δ) = mean|f_{t+Δ}-f_t| / mean|f_t|，对 (窗, t) 平均。"""
     out = {}
     n_win = te.shape[0]
     for d in range(1, max_lag + 1):
@@ -73,7 +69,7 @@ def step_curve(te: np.ndarray, scale: float, max_lag: int) -> dict:
 
 
 def rho_curve(te: np.ndarray, scale: float, max_lag: int) -> dict:
-    """Truth rho(d). **Grouped by window**; never concatenated across windows."""
+    """真值 rho(Δ)。**按窗口分组**，绝不首尾相接。"""
     out = {}
     n_win = te.shape[0]
     xs_all = []
@@ -94,54 +90,54 @@ def rho_curve(te: np.ndarray, scale: float, max_lag: int) -> dict:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--arms", nargs="+", required=True,
-                    help="the first arm supplies the scale; the rest only label model readings")
+                    help="取第一个臂的 scale；其余只用来在图上标出模型读数")
     ap.add_argument("--json", type=str, default="logs/grid_frontier.json",
-                    help="source of the model readings (step / rho8)")
+                    help="模型读数（step / rho8）来源")
     ap.add_argument("--max-lag", dest="max_lag", type=int, default=16)
     a = ap.parse_args()
 
     scale = load_scale(a.arms[0])
     te = np.load(DATA)["te"]
-    print(f"truth windows {te.shape} (one frame = 20 solver steps) . scale = {scale:.6g}")
+    print(f"真值窗口 {te.shape}（每帧 = 20 求解器步）· scale = {scale:.6g}")
     print()
 
     S = step_curve(te, scale, 8)
     R = rho_curve(te, scale, a.max_lag)
 
-    print("=== the truth's own two curves (d in frames; 1 frame = 20 solver steps) ===")
-    print(f"{'d(frame)':>8}{'~solver steps':>14}{'S(d) step':>12}{'rho(d)':>10}")
+    print("=== 真值自己的两条曲线（Δ 以「帧」为单位；1 帧 = 20 求解器步）===")
+    print(f"{'Δ(帧)':>6}{'≈求解器步':>12}{'S(Δ) 步长':>14}{'ρ(Δ)':>10}")
     print("-" * 44)
     for d in range(1, a.max_lag + 1):
-        s = f"{S[d]:.5f}" if d <= 8 else "--"
-        print(f"{d:>8}{d * 20:>14}{s:>12}{R[d]:>10.3f}")
+        s = f"{S[d]:.5f}" if d <= 8 else "—"
+        print(f"{d:>6}{d * 20:>12}{s:>14}{R[d]:>10.3f}")
     print()
 
-    # Back-search: where on the truth's d-axis do the model readings land?
+    # 反查：模型读数落在真值的哪个 Δ 上
     rows = json.load(open(a.json, encoding="utf-8"))
     by = {r["arm"]: r for r in rows}
-    tr_step = next(r["step"] for r in rows if r["arm"] == "[truth_adjacent_frames]")
-    ref = next(r for r in rows if r["arm"] == "[truth_adjacent_frames]")
+    tr_step = next(r["step"] for r in rows if r["arm"] == "[真值·相邻帧]")
+    ref = next(r for r in rows if r["arm"] == "[真值·相邻帧]")
 
-    print("=== back-search: one model step equals how many truth frames? ===")
-    print(f"{'arm':<22}{'step/truth':>11}{'rho(8)':>9}{'k_step':>8}{'k_rho':>8}{'agree?':>9}")
+    print("=== 反查：模型的一步，等效于真值走几帧？===")
+    print(f"{'臂':<22}{'步长÷真值':>11}{'ρ(8)':>9}{'k_步长':>10}{'k_ρ':>10}{'一致?':>9}")
     print("-" * 74)
     for arm in a.arms:
         r = by.get(arm)
         if r is None or r.get("step") is None:
-            print(f"{arm:<22}{'(no reading)':>11}")
+            print(f"{arm:<22}{'（无读数）':>11}")
             continue
         ratio = r["step"] / tr_step
         rho8 = r["rho8"]
-        # k_step: the d on the truth's step curve closest to ratio x S(1)
+        # k_步长：真值步长曲线里最接近 ratio 倍的 Δ（用 Δ=1 为基准归一）
         target = S[1] * ratio
         k_s = min(S, key=lambda d: abs(S[d] - target))
-        # k_rho: the d on the truth's rho curve closest to the model's rho(8)
+        # k_ρ：真值 ρ 曲线里最接近模型 ρ(8) 的 Δ
         k_r = min(R, key=lambda d: abs(R[d] - rho8))
-        agree = "OK" if abs(k_s - k_r) <= 2 else "FAR APART"
-        print(f"{arm:<22}{ratio:>11.2f}{rho8:>9.3f}{k_s:>8}{k_r:>8}{agree:>9}")
+        agree = "✅" if abs(k_s - k_r) <= 2 else "⚠ 差得远"
+        print(f"{arm:<22}{ratio:>11.2f}{rho8:>9.3f}{k_s:>10}{k_r:>10}{agree:>9}")
     print("-" * 74)
-    print("k = the equivalent number of truth frames for one model step. Similar k values support 'the model runs k times too fast'.")
-    print("If the two k values differ widely, or k is close to 1, then 'large step across time' is not the root cause -- stop spending budget on the frame stride.")
+    print("k = 模型一步在真值时间轴上的等效帧数。两个 k 若接近 ⇒ 支持「模型跑快 k 倍」。")
+    print("⚠️ 若两个 k 差得远，或 k 接近 1，则「跨大一步」不是根因，别再往帧距上花钱。")
     return 0
 
 

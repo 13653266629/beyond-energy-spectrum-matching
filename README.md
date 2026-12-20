@@ -11,10 +11,13 @@ Public repository: https://github.com/13653266629/beyond-energy-spectrum-matchin
 | `code/solver2d.py` | 2D incompressible Navier–Stokes pseudospectral solver (vorticity form), including the C1–C9 reference-state calibration |
 | `code/metrics.py` | The five evaluation metrics (M1–M5) |
 | `code/train.py` | Training loop, loss terms (including the statistical-objective pushforward), inference-time constraint projections |
-| `code/models.py` | FNO2d backbone imported by `train.py`, `eval_free.py`, `eval_model.py`, `analyze_grid.py` and `diag_free_temporal.py` |
+| `code/models.py` | FNO2d and CNN2d backbones imported by `train.py`, `eval_free.py`, `eval_model.py`, `analyze_grid.py` and `diag_free_temporal.py` |
 | `code/eval_free.py` | Free-rollout evaluation — the verdict protocol (M4_free / M5_free) |
 | `code/analyze_grid.py` | One-pass frontier readings: spectrum / flux / temporal autocorrelation / flatness / step size, plus out-of-band deviation ratios |
 | `code/eval_model.py`, `code/diag_free_temporal.py`, `code/probe_timescale.py` | Auxiliary diagnostics (re-evaluation without retraining; temporal decorrelation; time-scale probe) |
+| `code/cf_e8_pod.py` | POD--Galerkin baseline (E8; CPU) |
+| `code/cf_p3_queue.py` | GPU queue that generated the CNN2d, R3 and seed-expansion checks (E7/E9/E10) |
+| `code/cf_e11_queue.py` | GPU queue for the independent P1 replication batch (E11, fresh seeds 20--25 at fixed $w_{\mathrm{step}}=2$) |
 | `data/state_R1_N256.npz` | Stationary-state snapshot of reference state R1 (N=256) — the starting point of all datasets |
 | `results/arms_readings.csv` | Per-arm readings across the full experiment library (one row per arm per source log) |
 | `results/grid_frontier.json` | Data behind the trade-off matrix figure |
@@ -36,12 +39,11 @@ python code/eval_free.py --model <path/to/model.pt> --free-steps 300 --kf 4 --kn
 ```
 
 The evaluation band is computed on the fly (`lo = max(2*kf, 2)`,
-`hi = max(2*kf + 1, min(0.8*k_nu, kmax))`) — [8, 16] for R1, [10, 16] for R2 and [12, 16] for R3 —
-and is independent of any training-time band.
+`hi = max(2*kf + 1, min(int(0.8*k_nu), kmax))`) — [8, 16] for R1, [10, 16] for R2 and [12, 16] for R3 —
+and is independent of any training-time band. The C4/C8 calibration prints use the rounded
+edge `round(0.8*k_nu) = 17` for `k_nu = 21`; that is a calibration-only convention.
 
-The archive includes the 1 MB snapshot but not the 991 MB window archive or a
-trained checkpoint. Regenerate the windows from the snapshot with `train.py
---from-state`, or point `eval_free.py` at a `model.pt` produced by `train.py`.
+The archive includes the 1 MB snapshot but not the 991 MB window archive, trained checkpoints, or the experiment directories used by the queue scripts. Regenerate the windows from the snapshot with `train.py --from-state`, or point `eval_free.py` at a `model.pt` produced by `train.py`. The queue scripts are included as the exact generation/selection code for E7--E11; they expect the working `experiments/` and `outputs/` layout described in their headers. The bundled JSON files under `results/cf-revision/` are the authoritative readings from those runs.
 
 **Import smoke test** (run from the package root):
 
@@ -104,3 +106,13 @@ leakage protections (non-overlapping windows, train-before-test ordering).
 - Flux (Pi) and spectrum (E) computations are verified against the metric
   definitions by design: the training-time flux loss uses the same normalization
   as M5, so "the model optimizes what we measure" holds by construction.
+- **Split energy offset**: the fixed training/test window split is not energy-matched
+  (mean total E: R1 1.2316 train vs 1.4127 test, +14.7%; R2 0.6972 vs 0.7102, +1.9%;
+  R3 0.5899 vs 0.4567, -22.6%). `train.py` has a matched-subset option (21 R1 windows,
+  mean 1.2146), but the reported arms used the full 40-window test set. See Scope 2
+  of the main paper.
+- **Evaluation default**: `eval_free.py` defaults to 300 free-rollout steps (the verdict
+  protocol); one-step or shorter rollouts are not the verdict protocol.
+- **No checkpoints bundled**: the JSON result files record all numbers used in the
+  tables; retraining E7/E9/E10/E11 requires a GPU and the source data archive used by
+  `train.py`/the queue scripts.
