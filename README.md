@@ -18,7 +18,7 @@ Public repository: https://github.com/13653266629/beyond-energy-spectrum-matchin
 | `data/state_R1_N256.npz` | Stationary-state snapshot of reference state R1 (N=256) — the starting point of all datasets |
 | `results/arms_readings.csv` | Per-arm readings across the full experiment library (one row per arm per source log) |
 | `results/grid_frontier.json` | Data behind the trade-off matrix figure |
-| `results/cf-revision/*.json` | 19 result files behind the tables of the 2026-12 revision (repaired-flux re-reads, R2 band [10,16] re-evaluation, seed expansion, CNN2d / R3 / POD--Galerkin checks) |
+| `results/cf-revision/*.json` | 21 result files behind the tables of the 2026-12 revision (repaired-flux re-reads, R2 band [10,16] re-evaluation, seed expansion, CNN2d / R3 / POD--Galerkin checks, and the two E11 independent P1 replication files) |
 
 ## Environment
 
