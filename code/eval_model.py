@@ -34,11 +34,20 @@ def main() -> int:
     ap.add_argument("--conserve", default="none")
     ap.add_argument("--roll-steps", dest="roll_steps", type=int, default=50)
     ap.add_argument("--tag", default="")
+    ap.add_argument("--device", choices=["cpu", "cuda", "auto"], default="cpu",
+                    help="默认 cpu（开箱即用）；--device cuda 需宿主 cuFFT 正常，"
+                         "auto 仅在 CUDA 设备数>0 时用 GPU")
     a = ap.parse_args()
+    if a.device == "cpu" or (a.device == "auto" and
+                             not (torch.cuda.is_available() and torch.cuda.device_count() > 0)):
+        dev = "cpu"
+    elif a.device == "cuda" and not (torch.cuda.is_available() and torch.cuda.device_count() > 0):
+        raise SystemExit("CUDA 不可用（device_count==0）")
+    else:
+        dev = "cuda"
 
     ck = torch.load(a.model, map_location="cpu", weights_only=False)
     cfg, scale = ck["config"], ck["scale"]
-    dev = "cuda" if torch.cuda.is_available() else "cpu"
 
     # ---- 数据：按 config 里的参数重建缓存键，只读缓存，不重新生成
     cache_dir = os.path.join(HERE, "data")

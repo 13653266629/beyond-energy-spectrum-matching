@@ -19,7 +19,8 @@ Public repository: https://github.com/13653266629/beyond-energy-spectrum-matchin
 | `code/cf_p3_queue.py` | GPU queue that generated the CNN2d, R3 and seed-expansion checks (E7/E9/E10) |
 | `code/cf_e11_queue.py` | GPU queue for the independent P1 replication batch (E11, fresh seeds 20--25 at fixed $w_{\mathrm{step}}=2$) |
 | `data/state_R1_N256.npz` | Stationary-state snapshot of reference state R1 (N=256) — the starting point of all datasets |
-| `results/arms_readings.csv` | Per-arm readings across the full experiment library (one row per arm per source log) |
+| `data/test_subset_matched.json` | Energy-matched R1 test subset (21 of 40 window indices; mean $E=1.2146$ vs.\ training $1.2310$) |
+| `results/arms_readings.csv` | Per-arm readings across the full experiment history (one row per arm per source log). Legacy rows from logs predating the 2026-12-18 flux repair are retained for provenance; where a `results/cf-revision/*.json` entry exists, that entry is the authoritative repaired-instrument reading. |
 | `results/grid_frontier.json` | Data behind the trade-off matrix figure |
 | `results/cf-revision/*.json` | 21 result files behind the tables of the 2026-12 revision (repaired-flux re-reads, R2 band [10,16] re-evaluation, seed expansion, CNN2d / R3 / POD--Galerkin checks, and the two E11 independent P1 replication files) |
 
@@ -37,6 +38,13 @@ M4/M5):
 ```
 python code/eval_free.py --model <path/to/model.pt> --free-steps 300 --kf 4 --knu 21
 ```
+
+Add `--test-subset data/test_subset_matched.json` to restrict the free rollout to the
+energy-matched 21-window subset (the reference statistics are then recomputed on the same
+subset; the full 80-window reference is printed as an auxiliary check). `--device` defaults
+to `cpu` so evaluation runs on any host; pass `--device cuda` only where CUDA/cuFFT is
+working. `--batch-windows` controls the number of windows rolled out together (default 8;
+independent windows, speed only).
 
 The evaluation band is computed on the fly (`lo = max(2*kf, 2)`,
 `hi = max(2*kf + 1, min(int(0.8*k_nu), kmax))`) — [8, 16] for R1, [10, 16] for R2 and [12, 16] for R3 —

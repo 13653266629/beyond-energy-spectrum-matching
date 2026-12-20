@@ -48,6 +48,8 @@ def main() -> int:
     ap.add_argument("--burn-frac", dest="burn_frac", type=float, default=0.5,
                     help="前百分之多少算瞬态、不纳入统计")
     ap.add_argument("--eval-windows", dest="eval_windows", type=int, default=0)
+    ap.add_argument("--test-subset", dest="test_subset", default="",
+                    help="JSON（含 indices）；只在匹配子集上自由推演，并以同子集真值统计作主参考")
     ap.add_argument("--kf", type=int, default=4, help="强迫波数（定惯性能区窗口）")
     ap.add_argument("--knu", type=int, default=21, help="耗散波数 k_ν（定窗口上界）")
     ap.add_argument("--tag", default="")
@@ -55,11 +57,22 @@ def main() -> int:
                     help="自由推演的稳定性守卫：|ω|max 超过此值即判该窗发散。"
                          "真值约 26，故 100 已远超物理范围。**这个阈值必须报出来**，"
                          "因为它直接决定了'多少窗口存活'这个数字")
+    ap.add_argument("--device", choices=["cpu", "cuda", "auto"], default="cpu",
+                    help="默认 cpu（开箱即用）；--device cuda 需宿主 cuFFT 正常，"
+                         "auto 仅在 CUDA 设备数>0 时用 GPU")
+    ap.add_argument("--batch-windows", dest="batch_windows", type=int, default=8,
+                    help="同时 rollout 的窗口数；批内各窗独立，仅用于加速 CPU/GPU 前向")
     a = ap.parse_args()
+    if a.device == "cpu" or (a.device == "auto" and
+                             not (torch.cuda.is_available() and torch.cuda.device_count() > 0)):
+        dev = "cpu"
+    elif a.device == "cuda" and not (torch.cuda.is_available() and torch.cuda.device_count() > 0):
+        raise SystemExit("CUDA 不可用（device_count==0）")
+    else:
+        dev = "cuda"
 
     ck = torch.load(a.model, map_location="cpu", weights_only=False)
     cfg, scale = ck["config"], ck["scale"]
-    dev = "cuda" if torch.cuda.is_available() else "cpu"
 
     if not cfg.get("from_state"):
         print("只支持 --from-state 生成的数据集")
@@ -76,26 +89,73 @@ def main() -> int:
     kmax = int(cfg["N"]) // 2
     lo, hi = max(2 * a.kf, 2), max(2 * a.kf + 1, min(int(0.8 * a.knu), kmax))
 
-    # ---- 参考统计：优先用标定 JSON 的曲线数组；否则从缓存真值帧直接算
+    # ---- 测试窗索引：--test-subset（能量匹配子集）优先于 --eval-windows
+    if a.test_subset:
+        with open(a.test_subset, encoding="utf-8") as fh:
+            sub = np.asarray(json.load(fh)["indices"], dtype=int)
+        sub = sub[(sub >= 0) & (sub < te.shape[0])]
+        idx = sub[:a.eval_windows] if a.eval_windows > 0 else sub
+    else:
+        idx = np.arange(te.shape[0] if a.eval_windows <= 0
+                        else min(a.eval_windows, te.shape[0]))
+
+    def calc_ref(win_indices):
+        ek_a = np.zeros(kmax + 1)
+        pz_a = np.zeros(kmax + 1)
+        n_w = 0
+        with torch.no_grad():
+            for i in win_indices:
+                x = torch.from_numpy(te[i] / scale).to(dev).unsqueeze(1)
+                ek_a += radial_spectrum_t(x).mean(0).cpu().numpy()[:kmax + 1]
+                pz_a += radial_flux_t(x).mean(0).cpu().numpy()[:kmax + 1]
+                n_w += 1
+        return ek_a / max(n_w, 1), pz_a / max(n_w, 1)
+
+    # ---- 参考统计：优先用标定 JSON 的曲线数组；否则从缓存真值帧直接算。
+    #      给了 --test-subset 时，主参考 = 同子集的真值统计；同时保留全 80 窗参考
+    #      以便和原报告口径对照（模型 rollout 本身只跑子集）。
+    refs = {}
     if a.ref_calib:
         ref = json.load(open(a.ref_calib, encoding="utf-8"))
         ek_ref = np.asarray(ref["Ek"], dtype=np.float64)[:kmax + 1]
         pz_ref = np.asarray(ref["Pi_Z"], dtype=np.float64)[:kmax + 1]
-        src = os.path.basename(a.ref_calib)
-    else:
-        ek_acc = np.zeros(kmax + 1)
-        pz_acc = np.zeros(kmax + 1)
-        n_win = 0                      # ← 除以**窗数**，不是帧数
+        refs["primary"] = (ek_ref, pz_ref, os.path.basename(a.ref_calib))
+    elif a.test_subset:
+        # 全 80 窗参考（train+test，同原口径）——仅用于辅助对照
+        ek_f = np.zeros(kmax + 1)
+        pz_f = np.zeros(kmax + 1)
+        n_f = 0
         with torch.no_grad():
             for seq in (tr, te):
                 for i in range(seq.shape[0]):
                     x = torch.from_numpy(seq[i] / scale).to(dev).unsqueeze(1)
-                    # radial_spectrum_t 已对帧取平均 → 每个窗口贡献 1 个样本
-                    ek_acc += radial_spectrum_t(x).mean(0).cpu().numpy()[:kmax + 1]
-                    pz_acc += radial_flux_t(x).mean(0).cpu().numpy()[:kmax + 1]
-                    n_win += 1
-        ek_ref, pz_ref = ek_acc / n_win, pz_acc / n_win
-        src = f"缓存真值帧（{n_win} 窗）"
+                    ek_f += radial_spectrum_t(x).mean(0).cpu().numpy()[:kmax + 1]
+                    pz_f += radial_flux_t(x).mean(0).cpu().numpy()[:kmax + 1]
+                    n_f += 1
+        refs["full"] = (ek_f / n_f, pz_f / n_f, f"全 80 窗真值")
+        ek_s, pz_s = calc_ref(idx)
+        refs["primary"] = (ek_s, pz_s, f"匹配子集 {len(idx)} 窗真值")
+        src = refs["primary"][2]
+        e_phys = float(np.sum(ek_s[1:kmax])) * scale ** 2
+        print(f"      匹配子集参考谱自检：E={e_phys:.4f}")
+    else:
+        ek_ref, pz_ref = calc_ref(np.arange(te.shape[0]))
+        # 原口径是 train+test 共 80 窗；单算 te 的行为仅作 --test-subset 时用，
+        # 这里保持原 eval_free 语义：tr+te 都进参考。
+        ek_t = np.zeros(kmax + 1)
+        pz_t = np.zeros(kmax + 1)
+        n_t = 0
+        with torch.no_grad():
+            for i in range(tr.shape[0]):
+                x = torch.from_numpy(tr[i] / scale).to(dev).unsqueeze(1)
+                ek_t += radial_spectrum_t(x).mean(0).cpu().numpy()[:kmax + 1]
+                pz_t += radial_flux_t(x).mean(0).cpu().numpy()[:kmax + 1]
+                n_t += 1
+        n_win = tr.shape[0] + te.shape[0]
+        ek_ref = (ek_t + ek_ref * te.shape[0]) / n_win
+        pz_ref = (pz_t + pz_ref * te.shape[0]) / n_win
+        refs["primary"] = (ek_ref, pz_ref, f"缓存真值帧（{n_win} 窗）")
+        src = refs["primary"][2]
         # ⚠️ 自检：参考谱的总能量必须与真值对得上。
         # 曾经这里除以帧数而非窗数，参考谱被压低 51 倍，导致 M4_free 虚高到 5.27。
         # 这类"单位错了"的错误不会报错，只会给出一个荒谬但看似正常的数字。
@@ -107,8 +167,6 @@ def main() -> int:
             return 1
         print(f"      参考谱自检通过：E={e_phys:.4f}（R1 标定值 1.1644）")
 
-    idx = np.arange(te.shape[0] if a.eval_windows <= 0
-                    else min(a.eval_windows, te.shape[0]))
     model = FNO2d(modes=cfg["modes"], width=cfg["width"], n_layers=4).to(dev)
     model.load_state_dict(ck["model"])
     model.eval()
@@ -118,31 +176,47 @@ def main() -> int:
     pz_acc = np.zeros(kmax + 1)
     n_ok, n_blow = 0, 0
     t0 = time.time()
-    for i in idx:
-        f = torch.from_numpy(te[i:i + 1, :1] / scale).to(dev)
-        se = np.zeros(kmax + 1)
-        sp = np.zeros(kmax + 1)
-        m = 0
-        blew = False
+    bw = max(1, int(a.batch_windows))
+    for s0 in range(0, len(idx), bw):
+        chunk = list(idx[s0:s0 + bw])
+        B = len(chunk)
+        # [B,1,N,N]；FNO2d 逐样本独立，批处理只影响速度不影响结果
+        f = torch.from_numpy(
+            np.stack([te[i, :1] for i in chunk], axis=0) / scale).to(dev)
+        se_all = np.zeros((B, kmax + 1))
+        sp_all = np.zeros((B, kmax + 1))
+        m_all = np.zeros(B, dtype=int)
+        blew = np.zeros(B, dtype=bool)
+        pos = np.arange(B)
         with torch.no_grad():
             for t in range(a.free_steps):
-                f = model(f)
-                # 自由推演最容易在这里炸：显式守卫，绝不让它污染平均。
-                # 阈值按物理量级定（真值 |ω|max≈26），而不是随便取个大数 ——
-                # 否则"缓慢增长但已越界"的模型会被当成正常样本混进统计。
-                if not bool(torch.isfinite(f).all()) or float(f.abs().max()) > a.stable_max:
-                    blew = True
+                if pos.size == 0:
                     break
+                f2 = model(f)
+                finite = torch.isfinite(f2).flatten(1).all(1)
+                amax = f2.abs().flatten(1).max(1).values
+                ok = finite & (amax <= a.stable_max)
+                ok_np = ok.cpu().numpy()
+                if not bool(ok_np.all()):
+                    blew[pos[~ok_np]] = True
+                    pos = pos[ok_np]
+                    f2 = f2[ok_np]
+                    if pos.size == 0:
+                        break
+                f = f2
                 if t >= n_burn:
-                    se += radial_spectrum_t(f)[0].cpu().numpy()[:kmax + 1]
-                    sp += radial_flux_t(f)[0].cpu().numpy()[:kmax + 1]
-                    m += 1
-        if blew or m == 0:
-            n_blow += 1
-            continue
-        ek_acc += se / m
-        pz_acc += sp / m
-        n_ok += 1
+                    se_all[pos] += radial_spectrum_t(f).cpu().numpy()[:, :kmax + 1]
+                    sp_all[pos] += radial_flux_t(f).cpu().numpy()[:, :kmax + 1]
+                    m_all[pos] += 1
+        for r in range(B):
+            if blew[r] or m_all[r] == 0:
+                n_blow += 1
+                continue
+            ek_acc += se_all[r] / m_all[r]
+            pz_acc += sp_all[r] / m_all[r]
+            n_ok += 1
+        print(f"      [rollout] {min(s0 + bw, len(idx))}/{len(idx)} 窗 "
+              f"存活 {n_ok}  已用 {time.time()-t0:.0f}s", flush=True)
 
     if n_ok == 0:
         print(f"{os.path.basename(os.path.dirname(a.model)):<20} "
@@ -151,16 +225,25 @@ def main() -> int:
 
     ek, pz = ek_acc / n_ok, pz_acc / n_ok
     band = slice(lo, hi + 1)
-    valid = (ek_ref[band] > 1e-8 * ek_ref.max()) & (ek[band] > 0)
-    m4 = float(np.mean(np.abs(np.log(ek[band][valid]) - np.log(ek_ref[band][valid])))) \
-        if valid.any() else float("nan")
-    denom = float(np.sqrt(np.mean(pz_ref[band] ** 2)))
-    m5 = float(np.mean(np.abs(pz[band] - pz_ref[band])) / max(denom, 1e-30))
+
+    def score(r_ek, r_pz):
+        valid = (r_ek[band] > 1e-8 * r_ek.max()) & (ek[band] > 0)
+        m4 = float(np.mean(np.abs(np.log(ek[band][valid]) - np.log(r_ek[band][valid])))) \
+            if valid.any() else float("nan")
+        denom = float(np.sqrt(np.mean(r_pz[band] ** 2)))
+        m5 = float(np.mean(np.abs(pz[band] - r_pz[band])) / max(denom, 1e-30))
+        return m4, m5
 
     name = os.path.basename(os.path.dirname(a.model))
+    r_ek, r_pz, label = refs.pop("primary")
+    m4, m5 = score(r_ek, r_pz)
     print(f"{name:<20} {a.tag:<10} {a.free_steps}步×{n_ok}/{len(idx)}窗"
-          f"（发散 {n_blow}） k∈[{lo},{hi}]  参考={src}  "
+          f"（发散 {n_blow}） k∈[{lo},{hi}]  参考={label}  "
           f"**M4_free={m4:.4f}  M5_free={m5:.4f}**  {time.time() - t0:.0f}s")
+    for key, (r_ek, r_pz, label) in refs.items():
+        if key == "full":
+            m4f, m5f = score(r_ek, r_pz)
+            print(f"     [辅助] 参考={label}  **M4_free={m4f:.4f}  M5_free={m5f:.4f}**")
     return 0
 
 
