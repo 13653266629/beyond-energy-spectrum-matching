@@ -1,0 +1,85 @@
+{
+  "purpose": "R1 energy-matched 21-window subset re-evaluation (seed-0 representative arms across all four spectral-loss doses plus CNN2d R1 s0)",
+  "subset_file": "data/test_subset_matched.json",
+  "n_subset_windows": 21,
+  "n_test_total": 40,
+  "train_mean_energy": 1.2309659307,
+  "subset_mean_energy": 1.2146230449,
+  "floors": {
+    "M4": 0.0329,
+    "M5": 0.025
+  },
+  "note": "Seed-0 single run per arm; full40 values are the archived 40-window readings; subset values use subset-recomputed reference statistics and CPU float32 rollout. All subset M4/M5 remain far above the 12x screening threshold; ordering among the low-dose arms is not invariant to the subset. The two lowest-dose arms were evaluated before JSON logging was added; their values are taken verbatim from the archived subset_eval_log.txt.",
+  "arms": [
+    {
+      "arm": "_spec2_lam0",
+      "lambda": 0.0,
+      "n_windows": 21,
+      "n_surviving": 21,
+      "subset_M4": 1.9274,
+      "subset_M5": 0.9028,
+      "full40_M4": 1.9017,
+      "full40_M5": 1.0831,
+      "M4_subset_over_floor": 58.58358662613982,
+      "M5_subset_over_floor": 36.112,
+      "delta_M4_pct": 1.3514224115265319,
+      "delta_M5_pct": -16.646662358046342
+    },
+    {
+      "arm": "_spec2_lam0p003",
+      "lambda": 0.003,
+      "n_windows": 21,
+      "n_surviving": 21,
+      "subset_M4": 1.3989,
+      "subset_M5": 0.5821,
+      "full40_M4": 1.4614,
+      "full40_M5": 1.0157,
+      "M4_subset_over_floor": 42.51975683890578,
+      "M5_subset_over_floor": 23.283999999999995,
+      "delta_M4_pct": -4.27672095251129,
+      "delta_M5_pct": -42.68977060155558
+    },
+    {
+      "arm": "_spec2_lam0p01",
+      "n_windows": 21,
+      "n_surviving": 21,
+      "subset_M4": 1.3290518501860127,
+      "subset_M5": 0.9766346803939702,
+      "full40_M4": 1.5078,
+      "full40_M5": 0.8364,
+      "M4_subset_over_floor": 40.39671277161133,
+      "M5_subset_over_floor": 39.065387215758804,
+      "delta_M4_pct": -11.854897852101562,
+      "delta_M5_pct": 16.766461070536838,
+      "lambda": 0.01
+    },
+    {
+      "arm": "_spec2_lam0p03",
+      "n_windows": 21,
+      "n_surviving": 21,
+      "subset_M4": 3.1580392998568967,
+      "subset_M5": 1.6304547814107384,
+      "full40_M4": 3.3897,
+      "full40_M5": 8.0109,
+      "M4_subset_over_floor": 95.9890364698145,
+      "M5_subset_over_floor": 65.21819125642953,
+      "delta_M4_pct": -6.834253772991806,
+      "delta_M5_pct": -79.64704613201091,
+      "lambda": 0.03
+    },
+    {
+      "arm": "_cf_cnn_R1_s0",
+      "n_windows": 21,
+      "n_surviving": 21,
+      "subset_M4": 0.7654164501233317,
+      "subset_M5": 1.0079439409305346,
+      "full40_M4": 0.5281575279379046,
+      "full40_M5": 0.9909923780269426,
+      "M4_subset_over_floor": 23.26493769371829,
+      "M5_subset_over_floor": 40.31775763722138,
+      "delta_M4_pct": 44.92199952384691,
+      "delta_M5_pct": 1.7105644079061866,
+      "lambda": null
+    }
+  ]
+}

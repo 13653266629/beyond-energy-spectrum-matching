@@ -34,7 +34,7 @@ import torch
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
-from models import FNO2d                              # noqa: E402
+from models import FNO2d, CNN2d                     # noqa: E402
 from train import radial_flux_t, radial_spectrum_t    # noqa: E402
 
 
@@ -62,6 +62,8 @@ def main() -> int:
                          "auto 仅在 CUDA 设备数>0 时用 GPU")
     ap.add_argument("--batch-windows", dest="batch_windows", type=int, default=8,
                     help="同时 rollout 的窗口数；批内各窗独立，仅用于加速 CPU/GPU 前向")
+    ap.add_argument("--json-out", dest="json_out", default="",
+                    help="可选：把本次评测汇总写成 JSON")
     a = ap.parse_args()
     if a.device == "cpu" or (a.device == "auto" and
                              not (torch.cuda.is_available() and torch.cuda.device_count() > 0)):
@@ -167,7 +169,10 @@ def main() -> int:
             return 1
         print(f"      参考谱自检通过：E={e_phys:.4f}（R1 标定值 1.1644）")
 
-    model = FNO2d(modes=cfg["modes"], width=cfg["width"], n_layers=4).to(dev)
+    if cfg.get("arch", "fno") == "cnn":
+        model = CNN2d(width=cfg.get("width", 32)).to(dev)
+    else:
+        model = FNO2d(modes=cfg["modes"], width=cfg["width"], n_layers=4).to(dev)
     model.load_state_dict(ck["model"])
     model.eval()
 
@@ -244,6 +249,24 @@ def main() -> int:
         if key == "full":
             m4f, m5f = score(r_ek, r_pz)
             print(f"     [辅助] 参考={label}  **M4_free={m4f:.4f}  M5_free={m5f:.4f}**")
+    if a.json_out:
+        m4f = m5f = None
+        if "full" in refs:
+            m4f, m5f = score(refs["full"][0], refs["full"][1])
+        rec = {
+            "model": a.model, "name": name, "tag": a.tag,
+            "free_steps": a.free_steps, "n_windows": int(len(idx)),
+            "n_surviving": int(n_ok), "n_blown": int(n_blow),
+            "survival_fraction": float(n_ok / max(len(idx), 1)),
+            "band": [lo, hi], "reference": label,
+            "M4_free": m4, "M5_free": m5,
+            "M4_free_fullref": m4f, "M5_free_fullref": m5f,
+            "test_subset": a.test_subset,
+            "elapsed_s": round(time.time() - t0, 1),
+        }
+        os.makedirs(os.path.dirname(os.path.abspath(a.json_out)), exist_ok=True)
+        with open(a.json_out, "w", encoding="utf-8") as fh:
+            json.dump(rec, fh, indent=2, ensure_ascii=False)
     return 0
 
 

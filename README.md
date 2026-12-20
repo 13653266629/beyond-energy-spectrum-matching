@@ -16,13 +16,15 @@ Public repository: https://github.com/13653266629/beyond-energy-spectrum-matchin
 | `code/analyze_grid.py` | One-pass frontier readings: spectrum / flux / temporal autocorrelation / flatness / step size, plus out-of-band deviation ratios |
 | `code/eval_model.py`, `code/diag_free_temporal.py`, `code/probe_timescale.py` | Auxiliary diagnostics (re-evaluation without retraining; temporal decorrelation; time-scale probe) |
 | `code/cf_e8_pod.py` | POD--Galerkin baseline (E8; CPU) |
+| `code/frozen_budget.py` | Reference-state vs frozen-field shell-wise enstrophy-budget closure (Figure 2d) |
+| `code/cf_model_budget.py` | Trajectory-level shell-wise enstrophy-budget consistency diagnostic for model rollouts |
 | `code/cf_p3_queue.py` | GPU queue that generated the CNN2d, R3 and seed-expansion checks (E7/E9/E10) |
 | `code/cf_e11_queue.py` | GPU queue for the independent P1 replication batch (E11, fresh seeds 20--25 at fixed $w_{\mathrm{step}}=2$) |
 | `data/state_R1_N256.npz` | Stationary-state snapshot of reference state R1 (N=256) — the starting point of all datasets |
 | `data/test_subset_matched.json` | Energy-matched R1 test subset (21 of 40 window indices; mean $E=1.2146$ vs.\ training $1.2310$) |
 | `results/arms_readings.csv` | Per-arm readings across the full experiment history (one row per arm per source log). Legacy rows from logs predating the 2026-12-18 flux repair are retained for provenance; where a `results/cf-revision/*.json` entry exists, that entry is the authoritative repaired-instrument reading. |
 | `results/grid_frontier.json` | Data behind the trade-off matrix figure |
-| `results/cf-revision/*.json` | 21 result files behind the tables of the 2026-12 revision (repaired-flux re-reads, R2 band [10,16] re-evaluation, seed expansion, CNN2d / R3 / POD--Galerkin checks, and the two E11 independent P1 replication files) |
+| `results/cf-revision/*.json` | 23 result files behind the tables of the 2026-12 revision (repaired-flux re-reads, R2 band [10,16] re-evaluation, seed expansion, CNN2d / R3 / POD--Galerkin checks, the two E11 independent P1 replication files, the model-trajectory budget diagnostic `cf-model-budget.json`, and the energy-matched subset re-evaluation `cf-subset-eval.json`) |
 
 ## Environment
 
@@ -41,7 +43,9 @@ python code/eval_free.py --model <path/to/model.pt> --free-steps 300 --kf 4 --kn
 
 Add `--test-subset data/test_subset_matched.json` to restrict the free rollout to the
 energy-matched 21-window subset (the reference statistics are then recomputed on the same
-subset; the full 80-window reference is printed as an auxiliary check). `--device` defaults
+subset; the full 80-window reference is printed as an auxiliary check). `--json-out`
+writes a summary record including the survival fraction. The evaluator supports both
+FNO2d and CNN2d checkpoints selected by the checkpoint's `config.arch`. `--device` defaults
 to `cpu` so evaluation runs on any host; pass `--device cuda` only where CUDA/cuFFT is
 working. `--batch-windows` controls the number of windows rolled out together (default 8;
 independent windows, speed only).
@@ -90,6 +94,8 @@ leakage protections (non-overlapping windows, train-before-test ordering).
 | §4.4 out-of-band ratios | `analyze_grid.py` (`_logdev`, `ratio_lo`, `ratio_hi`) |
 | §3.6.1 code-version registry; §4.6 boundary-exploration rounds (historical) | `results/arms_readings.csv` |
 | temporal diagnostics (autocorrelation, decorrelation time) | `diag_free_temporal.py`, `probe_timescale.py` |
+| §4.1 shell-wise enstrophy-budget closure (truth vs frozen) | `frozen_budget.py` |
+| §4.1 trajectory-level budget consistency diagnostic for model rollouts | `cf_model_budget.py`, `results/cf-revision/cf-model-budget.json` |
 
 ## Notes
 
@@ -116,9 +122,14 @@ leakage protections (non-overlapping windows, train-before-test ordering).
   as M5, so "the model optimizes what we measure" holds by construction.
 - **Split energy offset**: the fixed training/test window split is not energy-matched
   (mean total E: R1 1.2316 train vs 1.4127 test, +14.7%; R2 0.6972 vs 0.7102, +1.9%;
-  R3 0.5899 vs 0.4567, -22.6%). `train.py` has a matched-subset option (21 R1 windows,
-  mean 1.2146), but the reported arms used the full 40-window test set. See Scope 2
-  of the main paper.
+  R3 0.5899 vs 0.4567, -22.6%). The reported arms used the full 40-window test set; see
+  Scope 2 of the main paper for the matched-subset robustness check below.
+- **Energy-matched subset**: a 21-window R1 subset (mean total E 1.2146 vs training 1.2310;
+  indices in `data/test_subset_matched.json`) was used for the subset re-evaluation reported
+  in the main paper (`results/cf-revision/cf-subset-eval.json`). The original arms used the full
+  40-window test set; subset and full-set readings differ in level (especially M5) while the
+  ordering in the tested dose contrast is preserved. The subset is a robustness check, not a
+  replacement for the full-set verdicts.
 - **Evaluation default**: `eval_free.py` defaults to 300 free-rollout steps (the verdict
   protocol); one-step or shorter rollouts are not the verdict protocol.
 - **No checkpoints bundled**: the JSON result files record all numbers used in the

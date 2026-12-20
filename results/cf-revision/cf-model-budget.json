@@ -1,0 +1,68 @@
+{
+  "state": "R1",
+  "windows": 5,
+  "indices": [
+    0,
+    1,
+    2,
+    3,
+    4
+  ],
+  "steps": 300,
+  "lo": 8,
+  "hi": 16,
+  "nu": 0.001,
+  "dt": 0.02,
+  "truth": {
+    "rms_dZdt": 0.34949244013439157,
+    "rms_T": 0.3485642902304498,
+    "rms_visc": 0.05580889453080201,
+    "rms_res": 0.026699304235333968,
+    "res_over_T": 0.07659793324692551,
+    "n_transitions": 250,
+    "corr_dZdt_T": 0.9957910995175666
+  },
+  "frozen": {
+    "rms_dZdt": 0.0,
+    "rms_T": 0.340972065212546,
+    "rms_visc": 0.052304204390566454,
+    "rms_res": 0.33331964921951845,
+    "res_over_T": 0.9775570588509724,
+    "n_transitions": 5
+  },
+  "models": {
+    "FNO_L2": {
+      "rms_dZdt": 2.1944228164286037,
+      "rms_T": 4.466952658873389,
+      "rms_visc": 0.3676875194986745,
+      "rms_res": 5.067119402564825,
+      "res_over_T": 1.134357086256384,
+      "n_transitions": 1500,
+      "corr_dZdt_T": -0.040657441414904814,
+      "elapsed_s": 352.2,
+      "checkpoint": "E:\\OneDrive\\Desktop\\workbuddy\\research\\dir04\\experiments\\_spec2_lam0\\model.pt"
+    },
+    "FNO_spec0p003": {
+      "rms_dZdt": 0.9963816787394902,
+      "rms_T": 1.4994319862010628,
+      "rms_visc": 0.2114309319130541,
+      "rms_res": 1.6343210493552158,
+      "res_over_T": 1.089960107824501,
+      "n_transitions": 1500,
+      "corr_dZdt_T": 0.20628480290506335,
+      "elapsed_s": 566.8,
+      "checkpoint": "E:\\OneDrive\\Desktop\\workbuddy\\research\\dir04\\experiments\\_spec2_lam0p003\\model.pt"
+    },
+    "CNN2d_R1_s0": {
+      "rms_dZdt": 0.073482593329476,
+      "rms_T": 0.21908082240108123,
+      "rms_visc": 0.03433540426647622,
+      "rms_res": 0.23559485596698512,
+      "res_over_T": 1.0753787272884656,
+      "n_transitions": 1500,
+      "corr_dZdt_T": -0.11314096229366585,
+      "elapsed_s": 305.1,
+      "checkpoint": "E:\\OneDrive\\Desktop\\workbuddy\\research\\dir04\\experiments\\_cf_cnn_R1_s0\\model.pt"
+    }
+  }
+}
