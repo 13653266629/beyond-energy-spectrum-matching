@@ -1,0 +1,210 @@
+[
+  {
+    "source": "_spec2_lam0",
+    "data_cache": "E:\\OneDrive\\Desktop\\workbuddy\\research\\dir04\\data\\win_state_R1_N256_ntr40_nte40_sv51_fs20_gap12650_bi10000_strat.npz"
+  },
+  {
+    "source": "_spec2_lam0p003",
+    "data_cache": "E:\\OneDrive\\Desktop\\workbuddy\\research\\dir04\\data\\win_state_R1_N256_ntr40_nte40_sv51_fs20_gap12650_bi10000_strat.npz"
+  },
+  {
+    "source": "_spec2_lam0p01",
+    "data_cache": "E:\\OneDrive\\Desktop\\workbuddy\\research\\dir04\\data\\win_state_R1_N256_ntr40_nte40_sv51_fs20_gap12650_bi10000_strat.npz"
+  },
+  {
+    "source": "_spec2_lam0p03",
+    "data_cache": "E:\\OneDrive\\Desktop\\workbuddy\\research\\dir04\\data\\win_state_R1_N256_ntr40_nte40_sv51_fs20_gap12650_bi10000_strat.npz"
+  },
+  {
+    "source": "_seed_l2_s1",
+    "data_cache": "E:\\OneDrive\\Desktop\\workbuddy\\research\\dir04\\data\\win_state_R1_N256_ntr40_nte40_sv51_fs20_gap12650_bi10000_strat.npz"
+  },
+  {
+    "source": "_seed_l2_s2",
+    "data_cache": "E:\\OneDrive\\Desktop\\workbuddy\\research\\dir04\\data\\win_state_R1_N256_ntr40_nte40_sv51_fs20_gap12650_bi10000_strat.npz"
+  },
+  {
+    "source": "_seed_l2_s3",
+    "data_cache": "E:\\OneDrive\\Desktop\\workbuddy\\research\\dir04\\data\\win_state_R1_N256_ntr40_nte40_sv51_fs20_gap12650_bi10000_strat.npz"
+  },
+  {
+    "source": "_seed_l2_s4",
+    "data_cache": "E:\\OneDrive\\Desktop\\workbuddy\\research\\dir04\\data\\win_state_R1_N256_ntr40_nte40_sv51_fs20_gap12650_bi10000_strat.npz"
+  },
+  {
+    "source": "_seed_lam0p003_s1",
+    "data_cache": "E:\\OneDrive\\Desktop\\workbuddy\\research\\dir04\\data\\win_state_R1_N256_ntr40_nte40_sv51_fs20_gap12650_bi10000_strat.npz"
+  },
+  {
+    "source": "_seed_lam0p003_s2",
+    "data_cache": "E:\\OneDrive\\Desktop\\workbuddy\\research\\dir04\\data\\win_state_R1_N256_ntr40_nte40_sv51_fs20_gap12650_bi10000_strat.npz"
+  },
+  {
+    "source": "_seed_lam0p003_s3",
+    "data_cache": "E:\\OneDrive\\Desktop\\workbuddy\\research\\dir04\\data\\win_state_R1_N256_ntr40_nte40_sv51_fs20_gap12650_bi10000_strat.npz"
+  },
+  {
+    "source": "_seed_lam0p003_s4",
+    "data_cache": "E:\\OneDrive\\Desktop\\workbuddy\\research\\dir04\\data\\win_state_R1_N256_ntr40_nte40_sv51_fs20_gap12650_bi10000_strat.npz"
+  },
+  {
+    "source": "_seed_lam0p01_s1",
+    "data_cache": "E:\\OneDrive\\Desktop\\workbuddy\\research\\dir04\\data\\win_state_R1_N256_ntr40_nte40_sv51_fs20_gap12650_bi10000_strat.npz"
+  },
+  {
+    "source": "_seed_lam0p01_s2",
+    "data_cache": "E:\\OneDrive\\Desktop\\workbuddy\\research\\dir04\\data\\win_state_R1_N256_ntr40_nte40_sv51_fs20_gap12650_bi10000_strat.npz"
+  },
+  {
+    "source": "_seed_lam0p01_s3",
+    "data_cache": "E:\\OneDrive\\Desktop\\workbuddy\\research\\dir04\\data\\win_state_R1_N256_ntr40_nte40_sv51_fs20_gap12650_bi10000_strat.npz"
+  },
+  {
+    "source": "_seed_lam0p01_s4",
+    "data_cache": "E:\\OneDrive\\Desktop\\workbuddy\\research\\dir04\\data\\win_state_R1_N256_ntr40_nte40_sv51_fs20_gap12650_bi10000_strat.npz"
+  },
+  {
+    "source": "_seed_lam0p03_s1",
+    "data_cache": "E:\\OneDrive\\Desktop\\workbuddy\\research\\dir04\\data\\win_state_R1_N256_ntr40_nte40_sv51_fs20_gap12650_bi10000_strat.npz"
+  },
+  {
+    "source": "_seed_lam0p03_s2",
+    "data_cache": "E:\\OneDrive\\Desktop\\workbuddy\\research\\dir04\\data\\win_state_R1_N256_ntr40_nte40_sv51_fs20_gap12650_bi10000_strat.npz"
+  },
+  {
+    "source": "_seed_lam0p03_s3",
+    "data_cache": "E:\\OneDrive\\Desktop\\workbuddy\\research\\dir04\\data\\win_state_R1_N256_ntr40_nte40_sv51_fs20_gap12650_bi10000_strat.npz"
+  },
+  {
+    "source": "_seed_lam0p03_s4",
+    "data_cache": "E:\\OneDrive\\Desktop\\workbuddy\\research\\dir04\\data\\win_state_R1_N256_ntr40_nte40_sv51_fs20_gap12650_bi10000_strat.npz"
+  },
+  {
+    "source": "_cf_cnn_R1_s0",
+    "data_cache": "E:\\OneDrive\\Desktop\\workbuddy\\research\\dir04\\data\\win_state_R1_N256_ntr40_nte40_sv51_fs20_gap12650_bi10000_strat.npz"
+  },
+  {
+    "source": "_cf_cnn_R1_s1",
+    "data_cache": "E:\\OneDrive\\Desktop\\workbuddy\\research\\dir04\\data\\win_state_R1_N256_ntr40_nte40_sv51_fs20_gap12650_bi10000_strat.npz"
+  },
+  {
+    "source": "_cf_cnn_R1_s2",
+    "data_cache": "E:\\OneDrive\\Desktop\\workbuddy\\research\\dir04\\data\\win_state_R1_N256_ntr40_nte40_sv51_fs20_gap12650_bi10000_strat.npz"
+  },
+  {
+    "source": "_r2dose_lam0_s0",
+    "data_cache": "E:\\OneDrive\\Desktop\\workbuddy\\research\\dir04\\data\\win_state_R2_N256_ntr40_nte40_sv51_fs20_gap12650_bi10000_strat.npz"
+  },
+  {
+    "source": "_r2dose_lam0p003_s0",
+    "data_cache": "E:\\OneDrive\\Desktop\\workbuddy\\research\\dir04\\data\\win_state_R2_N256_ntr40_nte40_sv51_fs20_gap12650_bi10000_strat.npz"
+  },
+  {
+    "source": "_r2dose_lam0p01_s0",
+    "data_cache": "E:\\OneDrive\\Desktop\\workbuddy\\research\\dir04\\data\\win_state_R2_N256_ntr40_nte40_sv51_fs20_gap12650_bi10000_strat.npz"
+  },
+  {
+    "source": "_r2dose_lam0p03_s0",
+    "data_cache": "E:\\OneDrive\\Desktop\\workbuddy\\research\\dir04\\data\\win_state_R2_N256_ntr40_nte40_sv51_fs20_gap12650_bi10000_strat.npz"
+  },
+  {
+    "source": "_r2dose_lam0_s1",
+    "data_cache": "E:\\OneDrive\\Desktop\\workbuddy\\research\\dir04\\data\\win_state_R2_N256_ntr40_nte40_sv51_fs20_gap12650_bi10000_strat.npz"
+  },
+  {
+    "source": "_r2dose_lam0_s2",
+    "data_cache": "E:\\OneDrive\\Desktop\\workbuddy\\research\\dir04\\data\\win_state_R2_N256_ntr40_nte40_sv51_fs20_gap12650_bi10000_strat.npz"
+  },
+  {
+    "source": "_r2dose_lam0p003_s1",
+    "data_cache": "E:\\OneDrive\\Desktop\\workbuddy\\research\\dir04\\data\\win_state_R2_N256_ntr40_nte40_sv51_fs20_gap12650_bi10000_strat.npz"
+  },
+  {
+    "source": "_r2dose_lam0p003_s2",
+    "data_cache": "E:\\OneDrive\\Desktop\\workbuddy\\research\\dir04\\data\\win_state_R2_N256_ntr40_nte40_sv51_fs20_gap12650_bi10000_strat.npz"
+  },
+  {
+    "source": "_r2dose_lam0p003_s3",
+    "data_cache": "E:\\OneDrive\\Desktop\\workbuddy\\research\\dir04\\data\\win_state_R2_N256_ntr40_nte40_sv51_fs20_gap12650_bi10000_strat.npz"
+  },
+  {
+    "source": "_r2dose_lam0p003_s4",
+    "data_cache": "E:\\OneDrive\\Desktop\\workbuddy\\research\\dir04\\data\\win_state_R2_N256_ntr40_nte40_sv51_fs20_gap12650_bi10000_strat.npz"
+  },
+  {
+    "source": "_r2dose_lam0p01_s1",
+    "data_cache": "E:\\OneDrive\\Desktop\\workbuddy\\research\\dir04\\data\\win_state_R2_N256_ntr40_nte40_sv51_fs20_gap12650_bi10000_strat.npz"
+  },
+  {
+    "source": "_r2dose_lam0p01_s2",
+    "data_cache": "E:\\OneDrive\\Desktop\\workbuddy\\research\\dir04\\data\\win_state_R2_N256_ntr40_nte40_sv51_fs20_gap12650_bi10000_strat.npz"
+  },
+  {
+    "source": "_r2dose_lam0p01_s3",
+    "data_cache": "E:\\OneDrive\\Desktop\\workbuddy\\research\\dir04\\data\\win_state_R2_N256_ntr40_nte40_sv51_fs20_gap12650_bi10000_strat.npz"
+  },
+  {
+    "source": "_r2dose_lam0p01_s4",
+    "data_cache": "E:\\OneDrive\\Desktop\\workbuddy\\research\\dir04\\data\\win_state_R2_N256_ntr40_nte40_sv51_fs20_gap12650_bi10000_strat.npz"
+  },
+  {
+    "source": "_r2dose_lam0p03_s1",
+    "data_cache": "E:\\OneDrive\\Desktop\\workbuddy\\research\\dir04\\data\\win_state_R2_N256_ntr40_nte40_sv51_fs20_gap12650_bi10000_strat.npz"
+  },
+  {
+    "source": "_r2dose_lam0p03_s2",
+    "data_cache": "E:\\OneDrive\\Desktop\\workbuddy\\research\\dir04\\data\\win_state_R2_N256_ntr40_nte40_sv51_fs20_gap12650_bi10000_strat.npz"
+  },
+  {
+    "source": "_r2dose_lam0p03_s3",
+    "data_cache": "E:\\OneDrive\\Desktop\\workbuddy\\research\\dir04\\data\\win_state_R2_N256_ntr40_nte40_sv51_fs20_gap12650_bi10000_strat.npz"
+  },
+  {
+    "source": "_r2dose_lam0p03_s4",
+    "data_cache": "E:\\OneDrive\\Desktop\\workbuddy\\research\\dir04\\data\\win_state_R2_N256_ntr40_nte40_sv51_fs20_gap12650_bi10000_strat.npz"
+  },
+  {
+    "source": "_cf_cnn_R2_s0",
+    "data_cache": "E:\\OneDrive\\Desktop\\workbuddy\\research\\dir04\\data\\win_state_R2_N256_ntr40_nte40_sv51_fs20_gap12650_bi10000_strat.npz"
+  },
+  {
+    "source": "_cf_cnn_R2_s1",
+    "data_cache": "E:\\OneDrive\\Desktop\\workbuddy\\research\\dir04\\data\\win_state_R2_N256_ntr40_nte40_sv51_fs20_gap12650_bi10000_strat.npz"
+  },
+  {
+    "source": "_cf_cnn_R2_s2",
+    "data_cache": "E:\\OneDrive\\Desktop\\workbuddy\\research\\dir04\\data\\win_state_R2_N256_ntr40_nte40_sv51_fs20_gap12650_bi10000_strat.npz"
+  },
+  {
+    "source": "_cf_r3_lam0",
+    "data_cache": "E:\\OneDrive\\Desktop\\workbuddy\\research\\dir04\\data\\win_state_R3_N256_ntr20_nte20_sv51_fs20_gap3000_bi2000_strat.npz",
+    "overrides": {
+      "n_train": 20,
+      "n_test": 20
+    }
+  },
+  {
+    "source": "_cf_r3_lam0p003",
+    "data_cache": "E:\\OneDrive\\Desktop\\workbuddy\\research\\dir04\\data\\win_state_R3_N256_ntr20_nte20_sv51_fs20_gap3000_bi2000_strat.npz",
+    "overrides": {
+      "n_train": 20,
+      "n_test": 20
+    }
+  },
+  {
+    "source": "_cf_r3_lam0p01",
+    "data_cache": "E:\\OneDrive\\Desktop\\workbuddy\\research\\dir04\\data\\win_state_R3_N256_ntr20_nte20_sv51_fs20_gap3000_bi2000_strat.npz",
+    "overrides": {
+      "n_train": 20,
+      "n_test": 20
+    }
+  },
+  {
+    "source": "_cf_r3_lam0p03",
+    "data_cache": "E:\\OneDrive\\Desktop\\workbuddy\\research\\dir04\\data\\win_state_R3_N256_ntr20_nte20_sv51_fs20_gap3000_bi2000_strat.npz",
+    "overrides": {
+      "n_train": 20,
+      "n_test": 20
+    }
+  }
+]

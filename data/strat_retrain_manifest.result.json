@@ -1,0 +1,206 @@
+{
+  "finished_at": "2026-12-21 17:33:10",
+  "results": [
+    {
+      "source": "_spec2_lam0",
+      "status": "skip_done"
+    },
+    {
+      "source": "_spec2_lam0p003",
+      "status": "skip_done"
+    },
+    {
+      "source": "_spec2_lam0p01",
+      "status": "skip_done"
+    },
+    {
+      "source": "_spec2_lam0p03",
+      "status": "skip_done"
+    },
+    {
+      "source": "_seed_l2_s1",
+      "status": "skip_done"
+    },
+    {
+      "source": "_seed_l2_s2",
+      "status": "skip_done"
+    },
+    {
+      "source": "_seed_l2_s3",
+      "status": "skip_done"
+    },
+    {
+      "source": "_seed_l2_s4",
+      "status": "skip_done"
+    },
+    {
+      "source": "_seed_lam0p003_s1",
+      "status": "skip_done"
+    },
+    {
+      "source": "_seed_lam0p003_s2",
+      "status": "skip_done"
+    },
+    {
+      "source": "_seed_lam0p003_s3",
+      "status": "skip_done"
+    },
+    {
+      "source": "_seed_lam0p003_s4",
+      "status": "skip_done"
+    },
+    {
+      "source": "_seed_lam0p01_s1",
+      "status": "skip_done"
+    },
+    {
+      "source": "_seed_lam0p01_s2",
+      "status": "skip_done"
+    },
+    {
+      "source": "_seed_lam0p01_s3",
+      "status": "skip_done"
+    },
+    {
+      "source": "_seed_lam0p01_s4",
+      "status": "skip_done"
+    },
+    {
+      "source": "_seed_lam0p03_s1",
+      "status": "skip_done"
+    },
+    {
+      "source": "_seed_lam0p03_s2",
+      "status": "skip_done"
+    },
+    {
+      "source": "_seed_lam0p03_s3",
+      "status": "skip_done"
+    },
+    {
+      "source": "_seed_lam0p03_s4",
+      "status": "skip_done"
+    },
+    {
+      "source": "_cf_cnn_R1_s0",
+      "status": "skip_done"
+    },
+    {
+      "source": "_cf_cnn_R1_s1",
+      "status": "skip_done"
+    },
+    {
+      "source": "_cf_cnn_R1_s2",
+      "status": "skip_done"
+    },
+    {
+      "source": "_r2dose_lam0_s0",
+      "status": "skip_done"
+    },
+    {
+      "source": "_r2dose_lam0p003_s0",
+      "status": "skip_done"
+    },
+    {
+      "source": "_r2dose_lam0p01_s0",
+      "status": "skip_done"
+    },
+    {
+      "source": "_r2dose_lam0p03_s0",
+      "status": "skip_done"
+    },
+    {
+      "source": "_r2dose_lam0_s1",
+      "status": "skip_done"
+    },
+    {
+      "source": "_r2dose_lam0_s2",
+      "status": "skip_done"
+    },
+    {
+      "source": "_r2dose_lam0p003_s1",
+      "status": "skip_done"
+    },
+    {
+      "source": "_r2dose_lam0p003_s2",
+      "status": "skip_done"
+    },
+    {
+      "source": "_r2dose_lam0p003_s3",
+      "status": "skip_done"
+    },
+    {
+      "source": "_r2dose_lam0p003_s4",
+      "status": "skip_done"
+    },
+    {
+      "source": "_r2dose_lam0p01_s1",
+      "status": "skip_done"
+    },
+    {
+      "source": "_r2dose_lam0p01_s2",
+      "status": "skip_done"
+    },
+    {
+      "source": "_r2dose_lam0p01_s3",
+      "status": "skip_done"
+    },
+    {
+      "source": "_r2dose_lam0p01_s4",
+      "status": "skip_done"
+    },
+    {
+      "source": "_r2dose_lam0p03_s1",
+      "status": "skip_done"
+    },
+    {
+      "source": "_r2dose_lam0p03_s2",
+      "status": "skip_done"
+    },
+    {
+      "source": "_r2dose_lam0p03_s3",
+      "status": "done",
+      "seconds": 2452.2
+    },
+    {
+      "source": "_r2dose_lam0p03_s4",
+      "status": "done",
+      "seconds": 2288.0
+    },
+    {
+      "source": "_cf_cnn_R2_s0",
+      "status": "done",
+      "seconds": 7550.9
+    },
+    {
+      "source": "_cf_cnn_R2_s1",
+      "status": "done",
+      "seconds": 888.6
+    },
+    {
+      "source": "_cf_cnn_R2_s2",
+      "status": "done",
+      "seconds": 977.3
+    },
+    {
+      "source": "_cf_r3_lam0",
+      "status": "done",
+      "seconds": 1171.5
+    },
+    {
+      "source": "_cf_r3_lam0p003",
+      "status": "done",
+      "seconds": 1229.5
+    },
+    {
+      "source": "_cf_r3_lam0p01",
+      "status": "done",
+      "seconds": 1225.3
+    },
+    {
+      "source": "_cf_r3_lam0p03",
+      "status": "done",
+      "seconds": 1225.7
+    }
+  ]
+}
