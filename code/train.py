@@ -524,8 +524,12 @@ def make_windows_from_state(state_path: str, n_train: int, n_test: int, n_save: 
         d = np.load(cache)
         print(f"    使用缓存 {os.path.basename(cache)}  "
               f"训练 {d['tr'].shape} / 测试 {d['te'].shape}")
-        _slow_fluctuation_report(np.asarray(d["E_series"], dtype=float),
-                                 n_train, win_gap, int(d["diag_every"]))
+        if "stratified" in d:
+            print("    [能量分层划分缓存] train/test 按窗口首帧总能量逐块配对；"
+                  "跳过按时间段的慢涨落报告（见 stratified_split_*.json）")
+        else:
+            _slow_fluctuation_report(np.asarray(d["E_series"], dtype=float),
+                                     n_train, win_gap, int(d["diag_every"]))
         return d["tr"], d["te"], 0.0
 
     with np.load(state_path, allow_pickle=True) as z:
@@ -1003,6 +1007,9 @@ def main() -> int:
                          "⚠️ 它自己有一个『小幅随机游走』的退化解（步长对、方向无记忆）"
                          "⇒ **必须与 --pf-w-time 配对使用，不能单独用**。")
     ap.add_argument("--no-cache", action="store_true", help="禁用数据缓存")
+    ap.add_argument("--data-cache", dest="data_cache", type=str, default="",
+                    help="显式指定窗口缓存 npz（如能量分层重新划分后的 strat 缓存）；"
+                         "为空时沿用按配置名自动拼出的默认缓存路径")
     ap.add_argument("--from-state", dest="from_state", type=str, default="",
                     help="从参考态的定常态快照生成数据。**这是 M2 起的正确做法**；"
                          "不给则退回衰减湍流，只适合验证流水线，见 SPEC.md 第 0 节")
@@ -1022,6 +1029,10 @@ def main() -> int:
                          "用于稳健性检验：参考态有相关时间 ~10 万步的慢涨落，"
                          "训练段与测试段的均值天然不在同一相位，"
                          "能量匹配子集可用来验证排序结论不是被相位失衡驱动的")
+    ap.add_argument("--skip-eval", dest="skip_eval", action="store_true",
+                    help="训练并保存 model.pt 后跳过训练期 onestep 监控评测（仅写轻量 metrics.json）。"
+                         "用于 P0-2 全量重训提速：主判决读数统一由 analyze_grid/eval_free 的"
+                         "300 步自由推演产生，论文明确不以 onestep 读数作方向判断。")
     # ---- 轴 B：训练目标轴（论文主图的证据来源）
     ap.add_argument("--w-spectral", dest="w_spectral", type=float, default=0.0,
                     help="谱损失权重：额外惩罚逐壳层 log E(k) 的偏差。"
@@ -1089,6 +1100,8 @@ def main() -> int:
             f"win_{os.path.basename(a.from_state).replace('.npz', '')}"
             f"_ntr{a.n_train}_nte{a.n_test}_sv{a.n_save}"
             f"_fs{a.frame_stride}_gap{a.win_gap}_bi{a.burn_in}.npz")
+        if getattr(a, "data_cache", ""):
+            wc = a.data_cache
         tr, te, _ = make_windows_from_state(
             a.from_state, a.n_train, a.n_test, a.n_save,
             a.frame_stride, a.win_gap, a.burn_in, wc, a.data_ckpt_every)
@@ -1344,6 +1357,24 @@ def main() -> int:
     torch.save({"model": model.state_dict(), "config": vars(a), "scale": scale},
                os.path.join(out_dir, "model.pt"))
     print(f"      模型已保存 -> model.pt   推演 {n_roll} 步（t={times[-1]:.2f}）")
+    if getattr(a, "skip_eval", False):
+        # P0-2 全量重训：训练期 onestep 监控评测很慢（每臂 ~18 min CPU 指标计算），
+        # 且论文明确 onestep 读数只作监控、不作方向判断；主读数由 analyze_grid /
+        # eval_free 的 300 步自由推演给出（strat_evaluate.py 统一评测）。
+        with open(os.path.join(out_dir, "metrics.json"), "w", encoding="utf-8") as fh:
+            json.dump({"config": vars(a), "n_params": n_par,
+                       "peak_vram_MB": peak, "scale": scale,
+                       "d_interval": d_interval, "train_s": train_s,
+                       "data_s": {"train": t_tr, "test": t_te},
+                       "eval_skipped": True,
+                       "eval_note": "training-time onestep monitoring skipped; "
+                                    "use analyze_grid.py free-rollout evaluation",
+                       "results": {}}, fh, indent=2, ensure_ascii=False)
+        print(f"[3/4] SKIP training-time onestep monitoring (--skip-eval); "
+              f"主读数由 strat_evaluate.py / analyze_grid.py 给出")
+        print(f"[4/4] 产物 -> {os.path.relpath(out_dir, HERE)}")
+        print(f"      总墙钟 {time.time() - t0 + train_s + t_tr + t_te:.0f}s")
+        return 0
     ALL_MODES = ["none", "global_e", "global_z", "global_ez", "band_e"]
     if a.conserve.strip().lower() == "all":
         modes_to_run = list(ALL_MODES)
