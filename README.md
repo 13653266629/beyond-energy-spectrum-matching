@@ -20,11 +20,17 @@ Public repository: https://github.com/13653266629/beyond-energy-spectrum-matchin
 | `code/cf_model_budget.py` | Trajectory-level shell-wise enstrophy-budget consistency diagnostic for model rollouts |
 | `code/cf_p3_queue.py` | GPU queue that generated the CNN2d, R3 and seed-expansion checks (E7/E9/E10) |
 | `code/cf_e11_queue.py` | GPU queue for the independent P1 replication batch (E11, fresh seeds 20--25 at fixed $w_{\mathrm{step}}=2$) |
+| `code/make_stratified_split.py`, `code/eval_split_energy.py` | Build the time-blocked, initial-vorticity-energy-stratified train/test split and check its train/test balance (used for the C&F second-round re-split revalidation) |
+| `code/extend_r3_windows.py` | Extend the R3 trajectory from step 60,000 to 120,000 to obtain the 40-window pool used for the stratified R3 20+20 split |
+| `code/strat_retrain_queue.py`, `code/strat_evaluate.py` | Retrain the 48 core FNO/CNN arms on the stratified cache and evaluate them with the five statistics |
+| `code/cf_recompute_floor.py` | Recompute the M4/M5 floors on a given split from a 300-step truth DNS free rollout against the pooled train+test reference |
 | `data/state_R1_N256.npz` | Stationary-state snapshot of reference state R1 (N=256) — the starting point of all datasets |
 | `data/test_subset_matched.json` | Energy-matched R1 test subset (21 of 40 window indices; mean $E=1.2146$ vs.\ training $1.2310$) |
+| `data/stratified_split_R1.json`, `..._R2.json`, `..._R3_20_20.json` | Window indices (in the original caches), energy-balance statistics and seeds of the stratified re-split; R1/R2 are 40+40 and R3 is 20+20 |
+| `data/strat_retrain_manifest.json`, `...result.json` | Configuration manifest and completion record of the 48-arm stratified retraining queue |
 | `results/arms_readings.csv` | Per-arm readings across the full experiment history (one row per arm per source log). Legacy rows from logs predating the 2026-12-18 flux repair are retained for provenance; where a `results/cf-revision/*.json` entry exists, that entry is the authoritative repaired-instrument reading. |
 | `results/grid_frontier.json` | Data behind the trade-off matrix figure |
-| `results/cf-revision/*.json` | 23 result files behind the tables of the 2026-12 revision (repaired-flux re-reads, R2 band [10,16] re-evaluation, seed expansion, CNN2d / R3 / POD--Galerkin checks, the two E11 independent P1 replication files, the model-trajectory budget diagnostic `cf-model-budget.json`, and the energy-matched subset re-evaluation `cf-subset-eval.json`) |
+| `results/cf-revision/*.json` | 32 result files: the 23 files behind the original-split tables of the 2026-12 revision, plus the six stratified result files `cf-strat-{r1_fno,r1_cnn,r2_fno,r2_cnn,r3_fno,pod-R1}.json` and the three stratified floor files `floor_strat_R{1,2,3}.json` |
 
 ## Environment
 
@@ -85,6 +91,23 @@ python code/train.py --from-state data/state_R1_N256.npz --N 256 --nu 1e-3 ...
 see `make_windows_from_state` in `train.py` for the window-cutting logic and its
 leakage protections (non-overlapping windows, train-before-test ordering).
 
+**Reproduce the stratified re-split workflow** (scripts and split metadata included; the ~1 GB window caches and checkpoints are not bundled):
+
+```
+# 1) from each original window cache, write a stratified cache and its balance report
+python code/make_stratified_split.py --in-cache <orig_R1_cache.npz> --state data/state_R1_N256.npz --out-cache <R1_strat.npz> --report-json data/stratified_split_R1.json
+python code/eval_split_energy.py --cache <R1_strat.npz> --state data/state_R1_N256.npz --report-json <energy_report.json>
+# 2) recompute the floors on the new test windows from a 300-step truth DNS free rollout
+python code/cf_recompute_floor.py --cache <R1_strat.npz> --state data/state_R1_N256.npz --kf 4 --out floor_strat_R1.json
+# 3) retrain the 48 arms with the manifest (GPU; paths inside the manifest may need editing for your checkout)
+python code/strat_retrain_queue.py --manifest data/strat_retrain_manifest.json
+# 4) evaluate the five FNO/CNN groups and the R1 POD basis on the stratified cache
+python code/strat_evaluate.py --groups r1_fno r1_cnn r2_fno r2_cnn r3_fno
+python code/cf_e8_pod.py --data <R1_strat.npz> --arm-for-scale _strat_spec2_lam0 --out outputs/cf-strat-pod-R1.json
+```
+
+The three split JSONs in `data/` are the authoritative records of which original window indices went to train and test (seed 20261220); the per-arm outputs are the six `cf-strat-*.json` files and the floors are the three `floor_strat_*.json` files. For R3 the source pool is the 40-window cache obtained by `code/extend_r3_windows.py` from the original R3 checkpoint at step 60,000; the split metadata `stratified_split_R3_20_20.json` records the 20+20 selection. The archive includes the 1 MB R1 snapshot but not the 991 MB per-state window caches or trained checkpoints.
+
 ## What maps to what (paper → code)
 
 | Paper | Code |
@@ -120,16 +143,21 @@ leakage protections (non-overlapping windows, train-before-test ordering).
 - Flux (Pi) and spectrum (E) computations are verified against the metric
   definitions by design: the training-time flux loss uses the same normalization
   as M5, so "the model optimizes what we measure" holds by construction.
-- **Split energy offset**: the fixed training/test window split is not energy-matched
+- **Split energy offset and stratified re-split**: the original release split is not energy-matched
   (mean total E: R1 1.2316 train vs 1.4127 test, +14.7%; R2 0.6972 vs 0.7102, +1.9%;
-  R3 0.5899 vs 0.4567, -22.6%). The reported arms used the full 40-window test set; see
-  Scope 2 of the main paper for the matched-subset robustness check below.
-- **Energy-matched subset**: a 21-window R1 subset (mean total E 1.2146 vs training 1.2310;
-  indices in `data/test_subset_matched.json`) was used for the subset re-evaluation reported
-  in the main paper (`results/cf-revision/cf-subset-eval.json`). The original arms used the full
-  40-window test set; subset and full-set readings differ in level (especially M5) while the
-  ordering in the tested dose contrast is preserved. The subset is a robustness check, not a
-  replacement for the full-set verdicts.
+  R3 0.5899 vs 0.4567, -22.6%), and it is retained for the mechanism experiments. The C&F
+  second-round response re-partitioned all windows by initial-frame total energy: R1/R2 are
+  40+40 windows, R3 is 20+20 (after extending the trajectory to step 120,000), and the
+  initial-frame / window-mean train-test differences are 0.66%/0.28% (R1), 1.02%/1.46% (R2),
+  and 0.35%/0.79% (R3). All 48 core FNO/CNN arms were retrained and the R1 POD basis rebuilt
+  on this split; the stratified floors (R1 0.0286/0.0387, R2 0.0189/0.0259, R3 0.0383/0.0297)
+  differ from the original split-half floors. The family-level verdict is unchanged: 0/51
+  evaluations pass the five-item screen (Section 4.7 and Supplementary Part F).
+- **Energy-matched subset (original-split diagnostic)**: a 21-window R1 subset (mean total E
+  1.2146 vs training 1.2310; indices in `data/test_subset_matched.json`) was used for the
+  subset re-evaluation reported in the earlier revision
+  (`results/cf-revision/cf-subset-eval.json`). It remains an original-split sensitivity check
+  and is superseded by the stratified re-split for the core-family verdict.
 - **Evaluation default**: `eval_free.py` defaults to 300 free-rollout steps (the verdict
   protocol); one-step or shorter rollouts are not the verdict protocol.
 - **No checkpoints bundled**: the JSON result files record all numbers used in the
