@@ -81,6 +81,8 @@ def _load(arm: str):
     key = (f"win_{os.path.basename(cfg['from_state']).replace('.npz', '')}"
            f"_ntr{cfg['n_train']}_nte{cfg['n_test']}_sv{cfg['n_save']}"
            f"_fs{cfg['frame_stride']}_gap{cfg['win_gap']}_bi{cfg['burn_in']}.npz")
+    if cfg.get("data_cache"):
+        key = cfg["data_cache"]   # 绝对路径；os.path.join(HERE,'data',abs) 在 Windows 下返回 abs
     return key, cfg, ck
 
 
