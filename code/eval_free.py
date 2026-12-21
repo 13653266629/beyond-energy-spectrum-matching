@@ -82,7 +82,9 @@ def main() -> int:
     key = (f"win_{os.path.basename(cfg['from_state']).replace('.npz', '')}"
            f"_ntr{cfg['n_train']}_nte{cfg['n_test']}_sv{cfg['n_save']}"
            f"_fs{cfg['frame_stride']}_gap{cfg['win_gap']}_bi{cfg['burn_in']}.npz")
-    path = os.path.join(HERE, "data", key)
+    path = cfg.get("data_cache") or os.path.join(HERE, "data", key)
+    if not os.path.isabs(path):
+        path = os.path.join(HERE, "data", path) if not os.path.exists(path) else path
     if not os.path.exists(path):
         print(f"缓存不存在：{path}")
         return 1
