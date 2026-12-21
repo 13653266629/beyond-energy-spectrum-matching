@@ -1,0 +1,28 @@
+name: sync-train-temp
+
+on:
+  push:
+    paths:
+      - '.github/workflows/sync-train-temp.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download exact bytes
+        run: |
+          curl -L --fail --retry 3 -sS -o /tmp/train.py "https://aka.doubaocdn.com/s/VLK829nVMU"
+          ls -l /tmp/train.py
+          cp /tmp/train.py code/train.py
+      - name: Commit
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add code/train.py
+          if git diff --cached --quiet; then echo no-change; exit 0; fi
+          git commit -m "Sync train.py from reproducibility pack"
+          git push
